@@ -3,9 +3,11 @@ import {
   DEFAULT_FLOOR,
   FLOOR_RECORD_TYPE,
   describeFloor,
+  findInstructionSpan,
   latestFloor,
   normalizeFloor,
   parseFloorArg,
+  resolveFloorIndex,
   writeFloorRecord,
 } from '../floor.js'
 
@@ -81,6 +83,62 @@ import {
     /无法持久化/,
     '缺少宿主 API 时必须显式报错，不能静默成功',
   )
+}
+
+// ── surface 解析：系统提示词 / 用户提示词 / 指定消息 ─────────────────
+{
+  const kinds = [
+    'system/message',
+    'user/message',
+    'assistant/message',
+    'user/message',
+    'assistant/message',
+  ]
+  const sources = [undefined, 'agent-instructions', undefined, 'agent-instructions', undefined]
+  const nodes = [10, 20, 30, 40, 50]
+  const eventAt = seq => {
+    const i = nodes.indexOf(seq)
+    if (i === -1) return undefined
+    const type = kinds[i]
+    const source = sources[i] === undefined ? undefined : { kind: sources[i] }
+    return { type, data: { source, content: [] } }
+  }
+
+  assert.deepEqual(findInstructionSpan(nodes, eventAt), { first: 1, last: 3 })
+
+  assert.deepEqual(
+    resolveFloorIndex({ floor: { kind: 'system' }, nodes, eventAt }),
+    { index: 0 },
+  )
+  assert.deepEqual(
+    resolveFloorIndex({ floor: { kind: 'prompt' }, nodes, eventAt }),
+    { index: 1, span: { first: 1, last: 3 } },
+    '用户提示词档位以基线位置为准，后续副本由合并消除',
+  )
+  assert.deepEqual(
+    resolveFloorIndex({ floor: { kind: 'at', seq: 40 }, nodes, eventAt }),
+    { index: 3 },
+  )
+  assert.ok('error' in resolveFloorIndex({ floor: { kind: 'at', seq: 99 }, nodes, eventAt }))
+  assert.ok('error' in resolveFloorIndex({ floor: { kind: 'system' }, nodes: [], eventAt }))
+
+  // 没有用户提示词时该档位必须明确报错，而不是悄悄退回系统提示词
+  const noInstructions = [10, 20]
+  const plainAt = seq => ({
+    type: seq === 10 ? 'system/message' : 'user/message',
+    data: { source: { kind: 'user' } },
+  })
+  assert.ok('error' in resolveFloorIndex({ floor: { kind: 'prompt' }, nodes: noInstructions, eventAt: plainAt }))
+
+  // in-history：多于一个 system 节点时拒绝，避免留下过期提示词
+  const twoSystems = [10, 20, 30]
+  const twoAt = seq => ({
+    type: seq === 30 ? 'user/message' : 'system/message',
+    data: { source: { kind: 'system-prompt' } },
+  })
+  const refusal = resolveFloorIndex({ floor: { kind: 'system' }, nodes: twoSystems, eventAt: twoAt })
+  assert.ok('error' in refusal)
+  assert.ok(refusal.error.includes('系统提示词'), '拒绝原因必须点名系统提示词')
 }
 
 console.log('floor.test.mjs: OK')

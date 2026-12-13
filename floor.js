@@ -95,3 +95,79 @@ export function writeFloorRecord(session, floor, api) {
   }
   return api.appendPluginRecord(session, FLOOR_RECORD_TYPE, floor)
 }
+
+/** 系统提示词的 surface 节点类型。 */
+const SYSTEM_TYPE = 'system/message'
+
+/**
+ * 判定一个 surface 节点是否为工作区指令注入。
+ * @param {{ type?: string, data?: any } | undefined} event 节点事件
+ * @returns {boolean} 是工作区指令时为 true
+ */
+export function isInstructionNode(event) {
+  return event !== undefined
+    && event.type === 'user/message'
+    && event.data?.source?.kind === 'agent-instructions'
+}
+
+/**
+ * 找出 surface 上工作区指令注入的首尾下标。
+ * @param {readonly number[]} nodes surface 节点 seq
+ * @param {(seq: number) => ({ type?: string, data?: any } | undefined)} eventAt 按 seq 读事件
+ * @returns {{ first: number, last: number } | null} 区间，未注入时为 null
+ */
+export function findInstructionSpan(nodes, eventAt) {
+  let first = -1
+  let last = -1
+  for (let i = 0; i < nodes.length; i += 1) {
+    if (!isInstructionNode(eventAt(nodes[i]))) continue
+    if (first === -1) first = i
+    last = i
+  }
+  return first === -1 ? null : { first, last }
+}
+
+/**
+ * 把上限解析为 surface 下标（该下标的节点是最后一个被保留的节点）。
+ *
+ * 三种失败都不能退回默认值——那会让用户以为设置生效了：
+ * - 多个 `system/message`：in-history 路由，前缀截断会留下过期提示词；
+ * - `prompt` 档但会话从未注入工作区指令；
+ * - `at` 档指向的消息已经不在可见上下文里。
+ * @param {{ floor: object, nodes: readonly number[], eventAt: (seq: number) => ({ type?: string, data?: any } | undefined) }} input 解析输入
+ * @returns {{ index: number, span?: { first: number, last: number } } | { error: string }} 结果
+ */
+export function resolveFloorIndex(input) {
+  const { floor, nodes, eventAt } = input
+  if (!Array.isArray(nodes) || nodes.length === 0) return { error: '当前上下文为空。' }
+
+  const systemIndexes = []
+  for (let i = 0; i < nodes.length; i += 1) {
+    if (eventAt(nodes[i])?.type === SYSTEM_TYPE) systemIndexes.push(i)
+  }
+  if (systemIndexes.length > 1) {
+    return {
+      error: '当前路由把系统提示词追加在历史中间（in-history），此时截断会留下过期提示词。'
+        + '请先 /compact 或换回原地替换的路由，再截断。',
+    }
+  }
+
+  if (floor?.kind === 'system') {
+    if (systemIndexes.length === 0) return { error: '找不到系统提示词节点，无法把上限设在它之后。' }
+    return { index: systemIndexes[0] }
+  }
+
+  if (floor?.kind === 'prompt') {
+    const span = findInstructionSpan(nodes, eventAt)
+    if (span === null) {
+      return { error: '当前会话没有注入工作区指令（AGENTS.md 一类），无法把上限设在它之后。' }
+    }
+    return { index: span.first, span }
+  }
+
+  const index = nodes.indexOf(floor?.seq)
+  if (index === -1) {
+    return { error: `上限指向的消息（seq ${floor?.seq}）已不在可见上下文中，请重新设置上限。` }
+  }
+  return { index }
+}
