@@ -137,9 +137,11 @@ const codeOnly = source.split(/\r?\n/u).filter(line => !/^\s*(\*|\/\/|\/\*)/u.te
   // 「轮次显示成 seq」和「设置失败却翻转按钮」。
   assert.ok(source.includes('settled?.result'), '必须从 value.result 里取命令结果')
   assert.ok(source.includes("outcome.kind === 'error'"), '必须识别结果里的错误')
-  // 截断会把它所在回合的尾部换掉，提示要在顶部留一条。
-  assert.ok(source.includes('setNotice'), '截断结果需要可见的提示')
-  assert.ok(source.includes('dsh-floor-notice'), '顶部要渲染提示条')
+  // 截断会把它所在回合的尾部换掉，提示要浮层显示——顶栏小字太不显眼。
+  assert.ok(source.includes('showToast'), '截断结果需要可见的提示')
+  assert.ok(source.includes('dsh-excerpt-toast'), '提示要浮层渲染')
+  assert.ok(source.includes("'shell.overlay'"), '浮层挂在 shell.overlay，脱离顶栏裁剪')
+  assert.ok(source.includes(':active:not(:disabled)'), '按钮要有按压反馈')
   // 旧的三档菜单应当已经退场
   assert.equal(source.includes('FLOOR_OPTIONS'), false, '三档菜单已被开关 + 锚点取代')
 }

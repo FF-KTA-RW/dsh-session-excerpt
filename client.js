@@ -62,7 +62,9 @@ window.__ModuleLoader__.load({
 .dsh-floor-item{height:28px;padding:0 10px;border:0;border-radius:6px;background:transparent;color:inherit;font-size:12px;text-align:left;cursor:pointer;white-space:nowrap}
 .dsh-floor-item:hover{background:var(--dsw-alias-bg-secondary,rgba(128,128,128,.12))}
 .dsh-floor-error{color:var(--dsw-alias-danger,#d33);font-size:12px}
-.dsh-floor-notice{font-size:12px;color:var(--dsw-alias-text-secondary,inherit);opacity:.85;white-space:nowrap;max-width:32em;overflow:hidden;text-overflow:ellipsis}
+.dsh-excerpt-toast{position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:80;max-width:min(84vw,760px);padding:10px 16px;border-radius:10px;background:rgba(24,24,28,.94);color:#f4f4f5;font-size:13px;line-height:1.5;box-shadow:0 8px 24px rgba(0,0,0,.28);pointer-events:none;white-space:pre-wrap}
+.dsh-truncate-action:active:not(:disabled),.dsh-floor-toggle:active:not(:disabled),.dsh-floor-jump:active:not(:disabled){filter:brightness(.88);transform:translateY(1px)}
+.dsh-truncate-action:disabled,.dsh-floor-toggle:disabled,.dsh-floor-jump:disabled{opacity:.55;cursor:default}
 .dsh-floor-toggle{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 8px;border:1px solid var(--dsw-alias-border-secondary,rgba(128,128,128,.32));border-radius:6px;background:transparent;color:var(--dsw-alias-text-secondary,inherit);font-size:12px;line-height:1;cursor:pointer;white-space:nowrap}
 .dsh-floor-toggle[data-on="true"]{border-color:var(--dsw-alias-brand-primary,#2b6cff);color:var(--dsw-alias-brand-primary,#2b6cff)}
 .dsh-floor-jump{display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 8px;border:1px dashed var(--dsw-alias-border-secondary,rgba(128,128,128,.32));border-radius:6px;background:transparent;color:var(--dsw-alias-text-secondary,inherit);font-size:12px;line-height:1;cursor:pointer;white-space:nowrap}
@@ -166,7 +168,7 @@ window.__ModuleLoader__.load({
           .then(() => runExcerpt(sessionId, seq))
           .then((outcome) => {
             setConfirming(false)
-            setNotice(sessionId, typeof outcome?.text === 'string' ? outcome.text : '已截断')
+            showToast(typeof outcome?.text === 'string' ? outcome.text : '已截断')
           })
           .catch((cause) => { setError(cause instanceof Error ? cause.message : String(cause)) })
           .finally(() => { setBusy(false) })
@@ -240,33 +242,40 @@ window.__ModuleLoader__.load({
       return getFloor(sessionId)
     }
 
-    // 截断提示：截断会把它所在回合的尾部一起换掉，徽标随之消失，
-    // 所以结果要在顶部留一条短时提示，否则用户根本不知道刚才发生了什么。
-    const noticeCache = new Map()
-    const noticeListeners = new Set()
-    let noticeTimer
+    // 截断会把它所在回合的尾部一起换掉，徽标随之消失；顶栏里的小字又太不显眼。
+    // 改成浮层：独立于任何列与滚动容器，位置固定在视口上方。
+    const toastListeners = new Set()
+    let toastText
+    let toastTimer
 
-    /** 显示一条短时提示，8 秒后自动消失。 */
-    function setNotice(sessionId, text) {
-      if (typeof sessionId !== 'string' || typeof text !== 'string' || text === '') return
-      noticeCache.set(sessionId, text)
-      for (const listener of noticeListeners) listener()
-      globalThis.clearTimeout(noticeTimer)
-      noticeTimer = globalThis.setTimeout(() => {
-        noticeCache.delete(sessionId)
-        for (const listener of noticeListeners) listener()
+    /** 弹出一条提示，8 秒后自动消失。 */
+    function showToast(text) {
+      if (typeof text !== 'string' || text === '') return
+      toastText = text
+      for (const listener of toastListeners) listener()
+      globalThis.clearTimeout(toastTimer)
+      toastTimer = globalThis.setTimeout(() => {
+        toastText = undefined
+        for (const listener of toastListeners) listener()
       }, 8000)
     }
 
-    /** 订阅提示。 */
-    function useNotice(sessionId) {
+    /** 订阅浮层文本。 */
+    function useToast() {
       const [, bump] = React.useState(0)
       React.useEffect(() => {
         const listener = () => bump(value => value + 1)
-        noticeListeners.add(listener)
-        return () => { noticeListeners.delete(listener) }
+        toastListeners.add(listener)
+        return () => { toastListeners.delete(listener) }
       }, [])
-      return typeof sessionId === 'string' ? noticeCache.get(sessionId) : undefined
+      return toastText
+    }
+
+    /** 顶部浮层。 */
+    function NoticeToast() {
+      const text = useToast()
+      if (text === undefined) return null
+      return E('div', { className: 'dsh-excerpt-toast', role: 'status' }, text)
     }
 
     /**
@@ -301,7 +310,6 @@ window.__ModuleLoader__.load({
       const { runCommand } = props
       const sessionId = props.sessionId ?? props.session?.id ?? props.id
       const floor = useFloor(sessionId)
-      const notice = useNotice(sessionId)
       const [busy, setBusy] = React.useState(false)
       const [error, setError] = React.useState(undefined)
 
@@ -353,7 +361,6 @@ window.__ModuleLoader__.load({
           title: anchored ? `截断上限在${turnLabel}，点击跳转` : '还没有设置截断上限',
           onClick: jump,
         }, '⇥ 跳转至截断上限'),
-        notice === undefined ? null : E('span', { className: 'dsh-floor-notice', role: 'status' }, String(notice)),
         error === undefined
           ? null
           : E('span', { className: 'dsh-floor-error', role: 'alert' }, String(error)))
@@ -398,6 +405,8 @@ window.__ModuleLoader__.load({
             setFloor(sessionId, isAnchor
               ? { ...base, at: undefined, turn: undefined }
               : floorFromResult(result, { ...base, at: seq }))
+            // 按钮只说明「设没设」，轮次由宿主算，直接弹出来省得用户去悬停。
+            showToast(isAnchor ? '已清除截断上限' : (typeof result?.text === 'string' ? result.text : '已设置截断上限'))
           })
           .catch((cause) => { setError(cause instanceof Error ? cause.message : String(cause)) })
           .finally(() => { setBusy(false) })
@@ -538,6 +547,12 @@ window.__ModuleLoader__.load({
         order: 60,
         inject: () => ({ runExcerpt, runFloor }),
       }, ExcerptActions)), `${NS}: assistant action`)
+
+      ctx.effect(() => slots.inject('shell.overlay', () => slots.register({
+        name: 'shell.overlay',
+        id: `${NS}.toast`,
+        order: 80,
+      }, NoticeToast)), `${NS}: toast`)
 
       ctx.effect(() => slots.inject('conversation.session.header.utilities', () => slots.register({
         name: 'conversation.session.header.utilities',
