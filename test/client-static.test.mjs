@@ -92,11 +92,14 @@ const source = readFileSync(join(root, 'client.js'), 'utf8')
   // 每轮按钮：设置/清除锚点
   assert.ok(source.includes('设为截断上限'), '必须提供上限按钮')
   assert.ok(source.includes('已设为截断上限'), '已设置时必须能看出来')
+  // 参数里不得再带命令名：runCommand 统一拼前缀，重复会变成 /excerpt /excerpt，
+  // 宿主按第一个 token 认命令名，剩下的整串当参数，直接判用法错误（实测三个锚点全部失败）。
+  assert.equal(source.includes('/excerpt --anchor'), false, '参数里不得重复命令前缀')
   assert.ok(
-    source.includes('/excerpt --anchor ${seq}'),
+    source.includes('`--anchor ${seq}`'),
     '设置锚点必须走宿主命令，而不是客户端自记状态',
   )
-  assert.ok(source.includes('/excerpt --anchor none'), '再次点击必须能清除锚点')
+  assert.ok(source.includes("'--anchor none'"), '再次点击必须能清除锚点')
   assert.ok(source.includes("'data-dsh-seq'"), '按钮要挂 seq，顶部跳转才找得到目标')
 
   // 顶部控件：开关 + 跳转

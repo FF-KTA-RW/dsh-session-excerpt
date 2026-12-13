@@ -355,7 +355,7 @@ window.__ModuleLoader__.load({
         if (typeof seq !== 'number') return
         setBusy(true)
         setError(undefined)
-        const args = isAnchor ? '/excerpt --anchor none' : `/excerpt --anchor ${seq}`
+        const args = isAnchor ? '--anchor none' : `--anchor ${seq}`
         Promise.resolve()
           .then(() => runFloor(sessionId, args))
           .then((result) => {
