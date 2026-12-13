@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import {
   DEFAULT_FLOOR,
+  anchorIndexOf,
   FLOOR_RECORD_TYPE,
   describeFloor,
   findInstructionSpan,
@@ -13,9 +14,9 @@ import {
 
 // ── 载荷归一化 ───────────────────────────────────────────────────────
 {
-  assert.deepEqual(normalizeFloor({ kind: 'system' }), { kind: 'system' })
-  assert.deepEqual(normalizeFloor({ kind: 'prompt' }), { kind: 'prompt' })
-  assert.deepEqual(normalizeFloor({ kind: 'at', seq: 42 }), { kind: 'at', seq: 42 })
+  assert.deepEqual(normalizeFloor({ kind: 'system' }), { keepPrompt: false, at: undefined, turn: undefined })
+  assert.deepEqual(normalizeFloor({ kind: 'prompt' }), { keepPrompt: true, at: undefined, turn: undefined })
+  assert.deepEqual(normalizeFloor({ kind: 'at', seq: 42 }), { keepPrompt: true, at: 42, turn: undefined })
   assert.equal(normalizeFloor({ kind: 'at', seq: -1 }), undefined)
   assert.equal(normalizeFloor({ kind: 'at', seq: 1.5 }), undefined)
   assert.equal(normalizeFloor({ kind: 'at' }), undefined)
@@ -26,10 +27,10 @@ import {
 
 // ── 取值解析 ─────────────────────────────────────────────────────────
 {
-  assert.deepEqual(parseFloorArg('system'), { floor: { kind: 'system' } })
-  assert.deepEqual(parseFloorArg('prompt'), { floor: { kind: 'prompt' } })
-  assert.deepEqual(parseFloorArg('at:7'), { floor: { kind: 'at', seq: 7 } })
-  assert.deepEqual(parseFloorArg('at:0'), { floor: { kind: 'at', seq: 0 } })
+  assert.deepEqual(parseFloorArg('system'), { floor: { keepPrompt: false, at: undefined } })
+  assert.deepEqual(parseFloorArg('prompt'), { floor: { keepPrompt: true, at: undefined } })
+  assert.deepEqual(parseFloorArg('at:7'), { floor: { keepPrompt: true, at: 7 } })
+  assert.deepEqual(parseFloorArg('at:0'), { floor: { keepPrompt: true, at: 0 } })
   assert.ok('error' in parseFloorArg('at:'))
   assert.ok('error' in parseFloorArg('at:-2'))
   assert.ok('error' in parseFloorArg('at:2.5'))
@@ -39,9 +40,9 @@ import {
 
 // ── 描述文本稳定 ─────────────────────────────────────────────────────
 {
-  assert.equal(describeFloor({ kind: 'system' }), 'system')
-  assert.equal(describeFloor({ kind: 'prompt' }), 'prompt')
-  assert.equal(describeFloor({ kind: 'at', seq: 9 }), 'at:9')
+  assert.equal(describeFloor({ keepPrompt: false }), 'off')
+  assert.equal(describeFloor({ keepPrompt: true }), 'prompt')
+  assert.equal(describeFloor({ keepPrompt: true, at: 9 }), 'at:9')
 }
 
 // ── 日志读取：后写覆盖先写，非法记录被跳过 ───────────────────────────
@@ -57,7 +58,7 @@ import {
   const readRecord = event => (event !== undefined && event.type === FLOOR_RECORD_TYPE)
     ? { type: event.type, seq: event.seq, data: event.data }
     : undefined
-  assert.deepEqual(latestFloor(events, readRecord), { kind: 'at', seq: 2 })
+  assert.deepEqual(latestFloor(events, readRecord), { keepPrompt: true, at: 2, turn: undefined })
   assert.deepEqual(latestFloor([], readRecord), { ...DEFAULT_FLOOR })
   // 只有非法记录时退回默认，而不是报错
   const onlyBroken = [record(1, { kind: 'broken' })]
@@ -107,20 +108,20 @@ import {
   assert.deepEqual(findInstructionSpan(nodes, eventAt), { first: 1, last: 3 })
 
   assert.deepEqual(
-    resolveFloorIndex({ floor: { kind: 'system' }, nodes, eventAt }),
+    resolveFloorIndex({ floor: { keepPrompt: false }, nodes, eventAt }),
     { index: 0 },
   )
   assert.deepEqual(
-    resolveFloorIndex({ floor: { kind: 'prompt' }, nodes, eventAt }),
+    resolveFloorIndex({ floor: { keepPrompt: true }, nodes, eventAt }),
     { index: 1, span: { first: 1, last: 3 } },
     '用户提示词档位以基线位置为准，后续副本由合并消除',
   )
   assert.deepEqual(
-    resolveFloorIndex({ floor: { kind: 'at', seq: 40 }, nodes, eventAt }),
+    resolveFloorIndex({ floor: { at: 40 }, nodes, eventAt }),
     { index: 3 },
   )
-  assert.ok('error' in resolveFloorIndex({ floor: { kind: 'at', seq: 99 }, nodes, eventAt }))
-  assert.ok('error' in resolveFloorIndex({ floor: { kind: 'system' }, nodes: [], eventAt }))
+  assert.ok('error' in resolveFloorIndex({ floor: { at: 99 }, nodes, eventAt }))
+  assert.ok('error' in resolveFloorIndex({ floor: { keepPrompt: false }, nodes: [], eventAt }))
 
   // 没有用户提示词时该档位必须明确报错，而不是悄悄退回系统提示词
   const noInstructions = [10, 20]
@@ -128,7 +129,8 @@ import {
     type: seq === 10 ? 'system/message' : 'user/message',
     data: { source: { kind: 'user' } },
   })
-  assert.ok('error' in resolveFloorIndex({ floor: { kind: 'prompt' }, nodes: noInstructions, eventAt: plainAt }))
+  // 没有工作区指令时保护是空操作，退回系统提示词（否则默认截断会失败）
+  assert.deepEqual(resolveFloorIndex({ floor: { keepPrompt: true }, nodes: noInstructions, eventAt: plainAt }), { index: 0 })
 
   // in-history：多于一个 system 节点时拒绝，避免留下过期提示词
   const twoSystems = [10, 20, 30]
@@ -136,9 +138,44 @@ import {
     type: seq === 30 ? 'user/message' : 'system/message',
     data: { source: { kind: 'system-prompt' } },
   })
-  const refusal = resolveFloorIndex({ floor: { kind: 'system' }, nodes: twoSystems, eventAt: twoAt })
+  const refusal = resolveFloorIndex({ floor: { keepPrompt: false }, nodes: twoSystems, eventAt: twoAt })
   assert.ok('error' in refusal)
   assert.ok(refusal.error.includes('系统提示词'), '拒绝原因必须点名系统提示词')
+}
+
+// ── 记录升级：旧形状读成新形状 ───────────────────────────────────────
+{
+  assert.deepEqual(normalizeFloor({ kind: 'system' }), { keepPrompt: false, at: undefined, turn: undefined })
+  assert.deepEqual(normalizeFloor({ kind: 'prompt' }), { keepPrompt: true, at: undefined, turn: undefined })
+  assert.deepEqual(normalizeFloor({ kind: 'at', seq: 21 }), { keepPrompt: true, at: 21, turn: undefined })
+  // 新形状
+  assert.deepEqual(normalizeFloor({ keepPrompt: false }), { keepPrompt: false, at: undefined, turn: undefined })
+  assert.deepEqual(normalizeFloor({ keepPrompt: true, at: 49, turn: 3 }), { keepPrompt: true, at: 49, turn: 3 })
+  assert.deepEqual(normalizeFloor({ keepPrompt: true, at: undefined }), { keepPrompt: true, at: undefined, turn: undefined })
+  // 非法
+  assert.equal(normalizeFloor({ at: -1 }), undefined)
+  assert.equal(normalizeFloor({ keepPrompt: 'yes' }), undefined)
+  assert.equal(normalizeFloor(null), undefined)
+}
+
+// ── 描述文本 ─────────────────────────────────────────────────────────
+{
+  assert.equal(describeFloor({ keepPrompt: true }), 'prompt')
+  assert.equal(describeFloor({ keepPrompt: false }), 'off')
+  assert.equal(describeFloor({ keepPrompt: true, at: 21, turn: 2 }), 'at:21 (第 2 轮)')
+  assert.equal(describeFloor({ keepPrompt: false, at: 21 }), 'at:21')
+}
+
+// ── 锚点解析：设置期校验 ─────────────────────────────────────────────
+{
+  const nodes = [10, 20, 30, 40]
+  const eventAt = seq => ({ type: seq === 10 ? 'system/message' : 'user/message', data: { source: { kind: 'user' } } })
+  assert.deepEqual(anchorIndexOf({ floor: { at: 30 }, nodes, eventAt }), { index: 2 })
+  assert.deepEqual(anchorIndexOf({ floor: {}, nodes, eventAt }), { index: undefined })
+  const missing = anchorIndexOf({ floor: { at: 99 }, nodes, eventAt })
+  assert.ok('error' in missing && missing.error.includes('不在'), `实际：${JSON.stringify(missing)}`)
+  const onSystem = anchorIndexOf({ floor: { at: 10 }, nodes, eventAt })
+  assert.ok('error' in onSystem && onSystem.error.includes('系统提示词'), `实际：${JSON.stringify(onSystem)}`)
 }
 
 console.log('floor.test.mjs: OK')

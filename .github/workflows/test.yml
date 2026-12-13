@@ -36,12 +36,15 @@ jobs:
           node --check client.js
           node --check floor.js
           node --check merge.js
+          node --check diff.js
       - name: cross-layer prefix consistency
         run: node test/marker.test.mjs
       - name: truncation floor model
         run: node test/floor.test.mjs
       - name: workspace instruction merge
         run: node test/merge.test.mjs
+      - name: instruction diff
+        run: node test/diff.test.mjs
       - name: range selection and argument parsing
         run: node test/range.test.mjs
       - name: truncation transaction

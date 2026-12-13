@@ -140,19 +140,19 @@ function system(seq) {
 
 // ── 参数解析：--floor 与 --upto 可组合 ───────────────────────────────
 {
-  assert.deepEqual(parseExcerptArgs('--floor prompt'), { floor: { kind: 'prompt' }, uptoSeq: undefined })
-  assert.deepEqual(parseExcerptArgs('--floor at:12'), { floor: { kind: 'at', seq: 12 }, uptoSeq: undefined })
+  assert.deepEqual(parseExcerptArgs('--floor prompt'), { floor: { keepPrompt: true, at: undefined }, uptoSeq: undefined })
+  assert.deepEqual(parseExcerptArgs('--floor at:12'), { floor: { keepPrompt: true, at: 12 }, uptoSeq: undefined })
   assert.deepEqual(
     parseExcerptArgs('--floor system --upto 9'),
-    { floor: { kind: 'system' }, uptoSeq: 9 },
+    { floor: { keepPrompt: false, at: undefined }, uptoSeq: 9 },
   )
   // 顺序无关，取值不会被二次解析
   assert.deepEqual(
     parseExcerptArgs('--upto 9 --floor prompt'),
-    { floor: { kind: 'prompt' }, uptoSeq: 9 },
+    { floor: { keepPrompt: true, at: undefined }, uptoSeq: 9 },
   )
   // 等号写法同样支持
-  assert.deepEqual(parseExcerptArgs('--floor=prompt'), { floor: { kind: 'prompt' }, uptoSeq: undefined })
+  assert.deepEqual(parseExcerptArgs('--floor=prompt'), { floor: { keepPrompt: true, at: undefined }, uptoSeq: undefined })
   assert.deepEqual(parseExcerptArgs('--upto=4'), { floor: undefined, uptoSeq: 4 })
   // 位置参数等价于 --upto
   assert.deepEqual(parseExcerptArgs('12'), { floor: undefined, uptoSeq: 12 })

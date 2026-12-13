@@ -267,7 +267,7 @@ async function runExcerpt(ctx, invocation) {
   let mergeNote = ''
   let floorIndex = resolved.index
 
-  if (floor.kind === 'prompt' && resolved.span !== undefined) {
+  if (floor.keepPrompt !== false && resolved.span !== undefined) {
     const { first, last } = resolved.span
     // 首尾之间夹着普通对话与工具结果，只有真正的指令消息才能进合并输入。
     const entries = []
