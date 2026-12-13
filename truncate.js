@@ -186,6 +186,10 @@ export function isCompactionLocked(session) {
  *
  * 只替换单节点的 `replace` 是宿主支持的原子操作；截断流程用它把合并后的
  * 工作区指令写到基线的位置，而不改变其余节点的顺序。
+ *
+ * **`sourceEventSeqs` 必须列出每一个被覆盖的节点**：宿主的 surface 契约要求替换
+ * 型事件完整申报它覆盖了谁，漏一个就整条拒绝（`surface replace: sourceEventSeqs
+ * must include every shadowed surface node`）。单节点替换因此申报 `[seq]` 自己。
  * @param {{ append: Function }} session 会话
  * @param {string} type 事件类型（surface 事件）
  * @param {any} data 新事件载荷
@@ -193,5 +197,8 @@ export function isCompactionLocked(session) {
  * @returns {{ seq: number }} 新事件
  */
 export function rewriteSurfaceNode(session, type, data, seq) {
-  return session.append(type, data, { surfaceOp: { op: 'replace', startSeq: seq, endSeq: seq } })
+  return session.append(type, data, {
+    surfaceOp: { op: 'replace', startSeq: seq, endSeq: seq },
+    sourceEventSeqs: [seq],
+  })
 }

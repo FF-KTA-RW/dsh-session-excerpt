@@ -196,6 +196,8 @@ function rangeInput() {
 }
 
 // ── 单节点原地替换必须覆盖且只覆盖该节点 ─────────────────────────────
+// 宿主的 surface 契约要求替换型事件申报每一个被覆盖节点；漏报会被整条拒绝
+// （真实故障：`surface replace: sourceEventSeqs must include every shadowed surface node`）。
 {
   const appended = []
   const session = {
@@ -205,6 +207,7 @@ function rangeInput() {
   assert.equal(event.seq, 77)
   assert.equal(appended.length, 1)
   assert.deepEqual(appended[0].opts.surfaceOp, { op: 'replace', startSeq: 42, endSeq: 42 })
+  assert.deepEqual(appended[0].opts.sourceEventSeqs, [42], '必须申报被覆盖的那个节点')
   assert.equal(appended[0].type, 'user/message')
 }
 

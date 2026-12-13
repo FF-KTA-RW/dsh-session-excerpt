@@ -7,34 +7,46 @@ const EN_DESCRIPTION = 'Truncate older conversation context without deleting ses
 
 /**
  * 造一个能承接 /excerpt 的假会话：surface 按 surfaceOp 折叠（与宿主同语义），append 真实落日志。
+ *
+ * 同时模拟宿主的 replace 契约：替换型事件必须用 `sourceEventSeqs` 申报**每一个**
+ * 被覆盖的节点，漏一个就拒绝。真实宿主正是这样拒绝合并写回的——夹具不模拟它，
+ * 这类违约就只能在浏览器里暴露。
  * @param {object[]} seed 预置事件
  */
 function fakeAgentSession(seed) {
   const log = seed.map((event, seq) => ({ seq, time: Date.now(), ...event }))
   const SURFACE_TYPES = ['system/message', 'user/message', 'assistant/message', 'tool/result']
-  const surfaceNodes = () => {
-    const nodes = []
-    for (const event of log) {
-      if (!SURFACE_TYPES.includes(event.type)) continue
-      const op = event.surfaceOp
-      if (op === undefined || op === 'append') {
-        nodes.push(event.seq)
-        continue
-      }
-      const startIdx = nodes.indexOf(op.startSeq)
-      const endIdx = nodes.indexOf(op.endSeq)
-      if (startIdx === -1 || endIdx === -1 || startIdx > endIdx) {
-        nodes.push(event.seq)
-        continue
-      }
-      nodes.splice(startIdx, endIdx - startIdx + 1, event.seq)
-    }
-    return nodes
+  const nodes = []
+  for (const event of log) {
+    if (!SURFACE_TYPES.includes(event.type)) continue
+    applySurface(event)
   }
+
+  /** 按宿主语义把一条 surface 事件并入 nodes；替换必须完整申报被覆盖节点。 */
+  function applySurface(event) {
+    const op = event.surfaceOp
+    if (op === undefined || op === 'append') {
+      nodes.push(event.seq)
+      return
+    }
+    const startIdx = nodes.indexOf(op.startSeq)
+    const endIdx = nodes.indexOf(op.endSeq)
+    if (startIdx === -1 || endIdx === -1 || startIdx > endIdx) {
+      throw new Error(`surface replace: ${op.startSeq}..${op.endSeq} 不在当前 surface 上`)
+    }
+    const shadowed = nodes.slice(startIdx, endIdx + 1)
+    const cited = new Set(event.sourceEventSeqs ?? [])
+    const missing = shadowed.filter(seq => !cited.has(seq))
+    if (missing.length > 0) {
+      throw new Error(`surface replace: sourceEventSeqs must include every shadowed surface node; missing ${missing.join(',')}`)
+    }
+    nodes.splice(startIdx, endIdx - startIdx + 1, event.seq)
+  }
+
   return {
     log,
     get seq() { return log.length },
-    get surface() { return { nodes: surfaceNodes() } },
+    get surface() { return { nodes: [...nodes] } },
     eventAt(seq) { return log[seq] },
     deriveEventMessage(event) {
       if (event.type === 'user/message' || event.type === 'assistant/message') return event.data.message
@@ -42,6 +54,7 @@ function fakeAgentSession(seed) {
     },
     append(type, data, opts) {
       const event = { type, seq: log.length, time: Date.now(), data, ...opts === undefined ? {} : opts }
+      if (SURFACE_TYPES.includes(type)) applySurface(event)
       log.push(event)
       return event
     },
