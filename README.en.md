@@ -94,13 +94,17 @@ Together they answer both "where" and "what".
 
 ## Install
 
-Clone the repository first:
+Published on npm, so install it directly:
 
 ```sh
-git clone https://github.com/FF-KTA-RW/dsh-session-excerpt.git
+dsh plugin --profile <profile> add dsh-session-excerpt
 ```
 
-**Installing through the UI is recommended**: open the Plugins page → **Add plugin** → choose the cloned directory. That registers both the dependency and the bundle in one step.
+> For the first 24 hours after a release, pnpm skips a version that is too new and resolves nothing. Name the version instead: `dsh plugin --profile <profile> add dsh-session-excerpt@0.1.0`.
+
+Then enable the row on the Plugins page and restart DeepSeek Harness — the client half is a browser module, so refresh the page once too.
+
+**Installing from source**: clone the repository, then use the Plugins page → **Add plugin** → choose that directory. That registers both the dependency and the bundle in one step.
 
 The CLI works too, but it only does half the job:
 

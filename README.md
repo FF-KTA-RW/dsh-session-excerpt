@@ -94,13 +94,17 @@
 
 ## 安装
 
-先克隆仓库：
+已发布到 npm，推荐直接装：
 
 ```sh
-git clone https://github.com/FF-KTA-RW/dsh-session-excerpt.git
+dsh plugin --profile <profile> add dsh-session-excerpt
 ```
 
-**推荐用界面安装**：打开「插件」页 → **添加插件** → 选择克隆下来的目录。这一步会同时登记依赖与 bundle，配好后即可生效。
+> 发布 24 小时内，pnpm 会跳过「太新」的版本而解析不到包。此时写明版本号即可：`dsh plugin --profile <profile> add dsh-session-excerpt@0.1.0`。
+
+装完到「插件」页启用这一行，然后重启 DeepSeek Harness——客户端半侧是浏览器模块，还需刷新一次页面。
+
+**从源码安装**：克隆仓库，再从「插件」页 → **添加插件** → 选择该目录。这一步会同时登记依赖与 bundle。
 
 命令行也可以，但要注意它只做了一半：
 
