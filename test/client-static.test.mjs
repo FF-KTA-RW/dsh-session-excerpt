@@ -122,6 +122,8 @@ const source = readFileSync(join(root, 'client.js'), 'utf8')
     assert.equal(beforeApply.includes('ctx.'), false, '组件作用域不得直接引用 ctx，命令执行器要通过 inject 注入')
     assert.ok(source.includes("inject: () => ({ runCommand })"), '顶部控件必须注入 runCommand')
   }
+  // 命令「执行成功」但返回 kind=error 时也算失败，否则界面会翻转到未生效的状态。
+  assert.ok(source.includes("value.kind === 'error'"), '必须识别命令返回值里的错误')
   // 旧的三档菜单应当已经退场
   assert.equal(source.includes('FLOOR_OPTIONS'), false, '三档菜单已被开关 + 锚点取代')
 }

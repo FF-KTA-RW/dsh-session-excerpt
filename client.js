@@ -492,6 +492,12 @@ window.__ModuleLoader__.load({
           const message = result.error?.message ?? '命令执行失败'
           throw new Error(`${message}（${code}）`)
         }
+        // 命令「执行成功」但处理器自己返回了错误（例如持久化被宿主拒绝）时，
+        // ok 仍是 true，错误在返回值里。不识别它就会出现「界面翻转了、日志里却报错」。
+        const value = result?.value ?? result?.result
+        if (value !== undefined && value !== null && value.kind === 'error') {
+          throw new Error(value.text ?? '命令执行失败')
+        }
         return result
       }
 
