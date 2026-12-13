@@ -1,4 +1,4 @@
-# dsh-session-rewind
+# dsh-session-excerpt
 
 [简体中文](./README.md) | **English**
 
@@ -9,9 +9,9 @@ Context grows with the conversation, so every turn resends the history before it
 ## Features
 
 - **Nothing is deleted**: truncation only changes what the model sees. The log stays append-only and fully replayable.
-- **Two entry points**: the `/rewind` command, or the "✂ Truncate" button under any finished answer. Both run the same host implementation.
+- **Two entry points**: the `/excerpt` command, or the "✂ Truncate" button under any finished answer. Both run the same host implementation.
 - **Precise marker**: a separator row marks where the cut happened, plus a badge on that turn saying the conversation above was truncated from the context.
-- **Recall on demand**: the `session_rewind_recall` tool offers a status listing, keyword search, time ranges and neighbour expansion. Nothing is read unless asked, so it costs tokens only when used.
+- **Recall on demand**: the `session_excerpt_recall` tool offers a status listing, keyword search, time ranges and neighbour expansion. Nothing is read unless asked, so it costs tokens only when used.
 - **Stays off the boundaries**: endpoints automatically skip the system prompt and fall back to cuts that never split a tool call.
 
 ## Usage
@@ -19,8 +19,8 @@ Context grows with the conversation, so every turn resends the history before it
 ### Slash command
 
 ```text
-/rewind                  truncate everything up to the latest message
-/rewind --upto <seq>     truncate up to a specific surface node, inclusive
+/excerpt                  truncate everything up to the latest message
+/excerpt --upto <seq>     truncate up to a specific surface node, inclusive
 ```
 
 ### Button
@@ -29,7 +29,7 @@ The action row under every finished answer has a "✂ Truncate" button. Clicking
 
 ### Reading back what was cut
 
-The agent can call `session_rewind_recall`. Four shapes, chosen by the arguments:
+The agent can call `session_excerpt_recall`. Four shapes, chosen by the arguments:
 
 | Goal | Arguments |
 |---|---|
@@ -97,7 +97,7 @@ Together they answer both "where" and "what".
 Clone the repository first:
 
 ```sh
-git clone https://github.com/FF-KTA-RW/dsh-session-rewind.git
+git clone https://github.com/FF-KTA-RW/dsh-session-excerpt.git
 ```
 
 **Installing through the UI is recommended**: open the Plugins page → **Add plugin** → choose the cloned directory. That registers both the dependency and the bundle in one step.
@@ -105,10 +105,10 @@ git clone https://github.com/FF-KTA-RW/dsh-session-rewind.git
 The CLI works too, but it only does half the job:
 
 ```sh
-dsh plugin --profile <profile> add link:/absolute/path/to/dsh-session-rewind
+dsh plugin --profile <profile> add link:/absolute/path/to/dsh-session-excerpt
 ```
 
-That command just forwards the dependency to pnpm. **Sitting in `node_modules` does not make DSH load it** — what actually decides is `dsh.profile.bundles` in the profile's `package.json`; without that entry the plugin silently never loads and nothing is reported. So afterwards, enable the `dsh-session-rewind` row on the Plugins page.
+That command just forwards the dependency to pnpm. **Sitting in `node_modules` does not make DSH load it** — what actually decides is `dsh.profile.bundles` in the profile's `package.json`; without that entry the plugin silently never loads and nothing is reported. So afterwards, enable the `dsh-session-excerpt` row on the Plugins page.
 
 Requires DSH **0.2.2-rc.5 or newer, below 0.3.0**. Outside that range DSH skips the plugin with a diagnostic instead of running it incompatibly.
 
@@ -117,7 +117,7 @@ Once configured, **restart DeepSeek Harness**. The client half is a browser modu
 ### Developing from source
 
 ```sh
-cd dsh-session-rewind
+cd dsh-session-excerpt
 npm test    # all assertions, no dependencies to install
 ```
 
@@ -131,17 +131,17 @@ node test/real-session.check.mjs
 
 ## Configuration
 
-Three fields, written under `- id: session-rewind` in the profile's `cordis.patch.yml`.
+Three fields, written under `- id: session-excerpt` in the profile's `cordis.patch.yml`.
 
 | Key | Default | Meaning |
 |---|---|---|
 | `recallLimit` | 20 | Default number of messages per recall, max 100 |
 | `recallMaxChars` | 1200 | Per-message character cap (200–20000) |
-| `descriptionLanguage` | `auto` | Language of the `/rewind` description: `auto` / `zh` / `en` |
+| `descriptionLanguage` | `auto` | Language of the `/excerpt` description: `auto` / `zh` / `en` |
 
 ```yaml
-- id: session-rewind
-  name: dsh-session-rewind
+- id: session-excerpt
+  name: dsh-session-excerpt
   config:
     recallLimit: 20
     recallMaxChars: 1200

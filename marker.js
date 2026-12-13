@@ -7,13 +7,28 @@
  */
 
 /** 截断摘要的固定前缀（含结尾空格）。 */
-export const TRUNCATE_SUMMARY_PREFIX = '[session-rewind] '
+export const TRUNCATE_SUMMARY_PREFIX = '[session-excerpt] '
+
+/**
+ * 更名前写入日志的历史前缀。
+ *
+ * 前缀是**写入时**固化进日志的字面量：改名前的会话里躺着 `[session-rewind] `，
+ * 若读取端只认新前缀，那些截断记录会在徽标和查回清单里凭空消失——数据还在，
+ * 只是认不出来。因此读写分离：新记录一律写新前缀，读取端新旧都认。
+ *
+ * 更早的 `[session-truncate] ` 不在此列，那是更名前的一代，已确认无存活记录。
+ */
+export const LEGACY_TRUNCATE_SUMMARY_PREFIXES = ['[session-rewind] ']
+
+/** 读取端接受的全部前缀，新前缀在前。 */
+const RECOGNIZED_PREFIXES = [TRUNCATE_SUMMARY_PREFIX, ...LEGACY_TRUNCATE_SUMMARY_PREFIXES]
 
 /**
  * 判断一段摘要文本是否来自本插件的截断。
  * @param {unknown} text 摘要文本
- * @returns {boolean} 命中前缀时为 true
+ * @returns {boolean} 命中任一已识别前缀时为 true
  */
 export function isTruncateSummary(text) {
-  return typeof text === 'string' && text.startsWith(TRUNCATE_SUMMARY_PREFIX)
+  return typeof text === 'string'
+    && RECOGNIZED_PREFIXES.some(prefix => text.startsWith(prefix))
 }

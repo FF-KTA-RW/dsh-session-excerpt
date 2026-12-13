@@ -1,4 +1,4 @@
-# dsh-session-rewind
+# dsh-session-excerpt
 
 **简体中文** | [English](./README.en.md)
 
@@ -9,9 +9,9 @@
 ## 特性
 
 - **不删历史**：截断只改变「模型看到什么」，日志保持 append-only，可完整回放。
-- **两条入口**：`/rewind` 指令，或每条回答下方的「✂ 截断」按钮，两者共用同一个宿主实现。
+- **两条入口**：`/excerpt` 指令，或每条回答下方的「✂ 截断」按钮，两者共用同一个宿主实现。
 - **位置精确的标记**：截断点有分割标记行，回合尾部另有徽标写明「以上对话已从上下文截断」。
-- **按需查回**：`session_rewind_recall` 工具支持状态清单、关键词、时间范围与上下文展开；不查则不占 token。
+- **按需查回**：`session_excerpt_recall` 工具支持状态清单、关键词、时间范围与上下文展开；不查则不占 token。
 - **不踩边界**：端点自动避开系统提示词，并回退到不会拆散一次工具调用的安全切点。
 
 ## 使用方法
@@ -19,8 +19,8 @@
 ### 斜杠指令
 
 ```text
-/rewind                  截断全部（保留系统提示词）
-/rewind --upto <seq>     截断到指定 surface 节点（含该节点）
+/excerpt                  截断全部（保留系统提示词）
+/excerpt --upto <seq>     截断到指定 surface 节点（含该节点）
 ```
 
 ### 按钮
@@ -29,7 +29,7 @@
 
 ### 查回被截断的内容
 
-模型可以按需调用 `session_rewind_recall` 工具。能力分四类，由入参决定：
+模型可以按需调用 `session_excerpt_recall` 工具。能力分四类，由入参决定：
 
 | 想做什么 | 传什么 |
 |---|---|
@@ -97,7 +97,7 @@
 先克隆仓库：
 
 ```sh
-git clone https://github.com/FF-KTA-RW/dsh-session-rewind.git
+git clone https://github.com/FF-KTA-RW/dsh-session-excerpt.git
 ```
 
 **推荐用界面安装**：打开「插件」页 → **添加插件** → 选择克隆下来的目录。这一步会同时登记依赖与 bundle，配好后即可生效。
@@ -105,10 +105,10 @@ git clone https://github.com/FF-KTA-RW/dsh-session-rewind.git
 命令行也可以，但要注意它只做了一半：
 
 ```sh
-dsh plugin --profile <profile> add link:/absolute/path/to/dsh-session-rewind
+dsh plugin --profile <profile> add link:/absolute/path/to/dsh-session-excerpt
 ```
 
-这条命令只是把这行依赖转发给 pnpm。**仅装到 `node_modules` 并不会让 DSH 加载它**——真正决定加载的是 profile `package.json` 里的 `dsh.profile.bundles`，缺这一项时插件会静默不加载且没有任何报错。所以执行完还要到「插件」页把 `dsh-session-rewind` 这一行启用。
+这条命令只是把这行依赖转发给 pnpm。**仅装到 `node_modules` 并不会让 DSH 加载它**——真正决定加载的是 profile `package.json` 里的 `dsh.profile.bundles`，缺这一项时插件会静默不加载且没有任何报错。所以执行完还要到「插件」页把 `dsh-session-excerpt` 这一行启用。
 
 要求 DSH **0.2.2-rc.5 及以上、0.3.0 以下**。运行时版本不在此范围时，DSH 会跳过本插件并给出诊断，而不是带着不兼容运行。
 
@@ -117,7 +117,7 @@ dsh plugin --profile <profile> add link:/absolute/path/to/dsh-session-rewind
 ### 从源码开发
 
 ```sh
-cd dsh-session-rewind
+cd dsh-session-excerpt
 npm test    # 全部断言，无需安装任何依赖
 ```
 
@@ -131,17 +131,17 @@ node test/real-session.check.mjs
 
 ## 配置
 
-三个字段写在 profile 的 `cordis.patch.yml` 的 `- id: session-rewind` 下。
+三个字段写在 profile 的 `cordis.patch.yml` 的 `- id: session-excerpt` 下。
 
 | 键 | 默认 | 含义 |
 |---|---|---|
 | `recallLimit` | 20 | 单次查回默认条数，上限 100 |
 | `recallMaxChars` | 1200 | 单条消息正文的字符上限（200–20000） |
-| `descriptionLanguage` | `auto` | `/rewind` 指令描述的语言：`auto` / `zh` / `en` |
+| `descriptionLanguage` | `auto` | `/excerpt` 指令描述的语言：`auto` / `zh` / `en` |
 
 ```yaml
-- id: session-rewind
-  name: dsh-session-rewind
+- id: session-excerpt
+  name: dsh-session-excerpt
   config:
     recallLimit: 20
     recallMaxChars: 1200

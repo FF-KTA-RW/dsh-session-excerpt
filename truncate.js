@@ -15,7 +15,7 @@ import { randomUUID } from 'node:crypto'
 import { TRUNCATE_SUMMARY_PREFIX, isTruncateSummary } from './marker.js'
 
 /** 写入 summary 的来源标识，出现在折叠行与日志里。 */
-const PROVIDER_LABEL = 'session-rewind'
+const PROVIDER_LABEL = 'session-excerpt'
 
 /**
  * 构造写进 summary 的说明文本（同时作为替换检查点消息的正文）。
@@ -25,7 +25,7 @@ const PROVIDER_LABEL = 'session-rewind'
  */
 export function buildTruncateText(count, tokens) {
   return `${TRUNCATE_SUMMARY_PREFIX}更早的 ${count} 条内容已从上下文截断以节省 token（约 ${tokens} tokens）。`
-    + '完整记录仍保存在本地，需要时可调用 session_rewind_recall 工具按需查回。'
+    + '完整记录仍保存在本地，需要时可调用 session_excerpt_recall 工具按需查回。'
 }
 
 /**

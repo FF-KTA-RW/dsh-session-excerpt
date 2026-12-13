@@ -41,7 +41,7 @@ function rangeInput() {
   assert.ok(text.startsWith(TRUNCATE_SUMMARY_PREFIX), '说明文本必须带截断前缀')
   assert.ok(text.includes('3 条'), '说明文本应包含被截断条数')
   assert.ok(text.includes('120 tokens'), '说明文本应包含 token 估算')
-  assert.ok(text.includes('session_rewind_recall'), '说明文本应提示找回工具')
+  assert.ok(text.includes('session_excerpt_recall'), '说明文本应提示找回工具')
 }
 
 // ── truncateSession：正常路径 ────────────────────────────────────────

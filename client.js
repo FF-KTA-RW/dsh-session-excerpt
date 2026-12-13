@@ -3,7 +3,7 @@
  *
  * 两处入口：
  * 1. `conversation.chat.assistant-actions`：每条已完成回答下方的「截断」按钮，
- *    二次确认后调用宿主命令 `/rewind --upto <seq>`，与指令共用同一份宿主实现。
+ *    二次确认后调用宿主命令 `/excerpt --upto <seq>`，与指令共用同一份宿主实现。
  * 2. `conversation.chat.turnTail`：截断所在回合尾部的徽标，用自定义中文文案
  *    补足宿主折叠行标题无法改成「已截断」的缺口。
  *
@@ -11,13 +11,17 @@
  */
 
 window.__ModuleLoader__.load({
-  id: 'dsh-session-rewind',
+  id: 'dsh-session-excerpt',
   factory: (require) => {
-    const NS = 'session-rewind'
+    const NS = 'session-excerpt'
 
     // 与 marker.js 的 TRUNCATE_SUMMARY_PREFIX 必须逐字一致，
     // 由 test/marker.test.mjs 断言两端没有漂移。
-    const TRUNCATE_SUMMARY_PREFIX = '[session-rewind] '
+    const TRUNCATE_SUMMARY_PREFIX = '[session-excerpt] '
+
+    // 同步自 marker.js 的 LEGACY_TRUNCATE_SUMMARY_PREFIXES：改名前的会话里
+    // 写的是旧前缀，只认新前缀会让那些折叠行的徽标静默消失。
+    const LEGACY_TRUNCATE_SUMMARY_PREFIXES = ['[session-rewind] ']
 
     const React = require('react')
     const E = React.createElement
@@ -64,7 +68,9 @@ window.__ModuleLoader__.load({
       if (node === null || typeof node !== 'object') return false
       if (node.kind !== 'compaction') return false
       const summary = node.data?.summary
-      return typeof summary === 'string' && summary.startsWith(TRUNCATE_SUMMARY_PREFIX)
+      if (typeof summary !== 'string') return false
+      return summary.startsWith(TRUNCATE_SUMMARY_PREFIX)
+        || LEGACY_TRUNCATE_SUMMARY_PREFIXES.some(prefix => summary.startsWith(prefix))
     }
 
     /**
@@ -113,7 +119,7 @@ window.__ModuleLoader__.load({
      * @param {object} props 槽位 props
      */
     function TruncateAction(props) {
-      const { messageId, useChat, runRewind, sessionId } = props
+      const { messageId, useChat, runExcerpt, sessionId } = props
       const useSnap = typeof useChat === 'function' ? useChat : useNoopSelector
 
       // finalNode.seq 是 durable 的 assistant/message 事件 seq，本身就是 surface 节点；
@@ -133,7 +139,7 @@ window.__ModuleLoader__.load({
       const [error, setError] = React.useState(undefined)
 
       const available = typeof seq === 'number' && typeof sessionId === 'string'
-        && typeof runRewind === 'function'
+        && typeof runExcerpt === 'function'
 
       const cancel = React.useCallback(() => {
         if (busy) return
@@ -146,11 +152,11 @@ window.__ModuleLoader__.load({
         setBusy(true)
         setError(undefined)
         Promise.resolve()
-          .then(() => runRewind(sessionId, seq))
+          .then(() => runExcerpt(sessionId, seq))
           .then(() => { setConfirming(false) })
           .catch((cause) => { setError(cause instanceof Error ? cause.message : String(cause)) })
           .finally(() => { setBusy(false) })
-      }, [busy, runRewind, sessionId, seq])
+      }, [busy, runExcerpt, sessionId, seq])
 
       if (!available) return null
 
@@ -222,7 +228,7 @@ window.__ModuleLoader__.load({
       }
 
       /**
-       * 通过宿主命令执行截断：按钮与 `/rewind` 共用同一份实现。
+       * 通过宿主命令执行截断：按钮与 `/excerpt` 共用同一份实现。
        *
        * `remote` 是带注入守卫的代理，`remote.commands` 是**独立的注入键**：
        * 只声明 `remote` 而未声明 `remote.commands` 时读取该属性会抛
@@ -232,8 +238,8 @@ window.__ModuleLoader__.load({
        * @param {number} seq 截断到该 surface 节点 seq
        * @returns {Promise<unknown>}
        */
-      const runRewind = async (sessionId, seq) => {
-        const result = await ctx.remote.commands.execute(sessionId, `/rewind --upto ${seq}`, [])
+      const runExcerpt = async (sessionId, seq) => {
+        const result = await ctx.remote.commands.execute(sessionId, `/excerpt --upto ${seq}`, [])
         if (result !== undefined && result !== null && result.ok === false) {
           const code = result.error?.code ?? 'unknown'
           const message = result.error?.message ?? '命令执行失败'
@@ -246,7 +252,7 @@ window.__ModuleLoader__.load({
         name: 'conversation.chat.assistant-actions',
         id: `${NS}.action`,
         order: 60,
-        inject: () => ({ runRewind }),
+        inject: () => ({ runExcerpt }),
       }, TruncateAction)), `${NS}: assistant action`)
 
       ctx.effect(() => slots.inject('conversation.chat.turnTail', () => slots.register({

@@ -6,7 +6,7 @@ const ZH_DESCRIPTION = '在不删除会话历史记录的情况下，截断较�
 const EN_DESCRIPTION = 'Truncate older conversation context without deleting session history'
 
 /**
- * 造一个能承接 /rewind 的假会话：surface 按 surfaceOp 折叠（与宿主同语义），append 真实落日志。
+ * 造一个能承接 /excerpt 的假会话：surface 按 surfaceOp 折叠（与宿主同语义），append 真实落日志。
  * @param {object[]} seed 预置事件
  */
 function fakeAgentSession(seed) {
@@ -77,7 +77,7 @@ function seededSession() {
 
 // ── 注册面 ───────────────────────────────────────────────────────────
 {
-  assert.equal(name, 'session-rewind')
+  assert.equal(name, 'session-excerpt')
   assert.deepEqual(inject, ['commands'], '只硬依赖命令注册表')
   assert.ok(Config === undefined || typeof Config === 'object', 'Config 只能省略或是 schema 对象')
 
@@ -85,11 +85,11 @@ function seededSession() {
   apply(ctx, {})
 
   assert.equal(commands.length, 1, '应注册一个命令')
-  assert.equal(commands[0].name, 'rewind', '命令名必须是 rewind')
+  assert.equal(commands[0].name, 'excerpt', '命令名必须是 excerpt')
   assert.ok(typeof commands[0].description === 'string' && commands[0].description.length > 0)
 
   assert.equal(tools.length, 1, '应注册一个找回工具')
-  assert.equal(tools[0].name, 'session_rewind_recall')
+  assert.equal(tools[0].name, 'session_excerpt_recall')
   assert.equal(typeof tools[0].output.render, 'function')
   assert.equal(tools[0].output.schema.type, 'string')
   assert.equal(tools[0].parameters.type, 'object')
@@ -133,7 +133,7 @@ function seededSession() {
   assert.equal(enCtx.commands[0].description, EN_DESCRIPTION, '显式 en 时必须用英文描述')
 }
 
-// ── /rewind 正常路径 ─────────────────────────────────────────────────
+// ── /excerpt 正常路径 ─────────────────────────────────────────────────
 {
   const { ctx, commands } = fakeCtx()
   apply(ctx, {})
@@ -162,7 +162,7 @@ function seededSession() {
   assert.equal(replacement.surfaceOp.endSeq, 3, '终点是 surface 尾节点')
 }
 
-// ── /rewind 拒绝路径 ─────────────────────────────────────────────────
+// ── /excerpt 拒绝路径 ─────────────────────────────────────────────────
 {
   const { ctx, commands } = fakeCtx()
   apply(ctx, {})

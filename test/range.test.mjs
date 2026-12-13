@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import {
   computeCutBalance,
-  parseRewindArgs,
+  parseExcerptArgs,
   selectTruncateRange,
 } from '../range.js'
 
@@ -123,18 +123,18 @@ function system(seq) {
   assert.equal(selectTruncateRange({ nodes: [0], eventAt: reader(events) }), null)
 }
 
-// ── parseRewindArgs ──────────────────────────────────────────────────
+// ── parseExcerptArgs ──────────────────────────────────────────────────
 {
-  assert.deepEqual(parseRewindArgs(''), { uptoSeq: undefined })
-  assert.deepEqual(parseRewindArgs('   '), { uptoSeq: undefined })
-  assert.deepEqual(parseRewindArgs('--upto 12'), { uptoSeq: 12 })
-  assert.deepEqual(parseRewindArgs('  --upto   7  '), { uptoSeq: 7 })
-  assert.deepEqual(parseRewindArgs('--upto 0'), { uptoSeq: 0 })
-  assert.ok('error' in parseRewindArgs('--upto'))
-  assert.ok('error' in parseRewindArgs('--upto abc'))
-  assert.ok('error' in parseRewindArgs('--upto -1'))
-  assert.ok('error' in parseRewindArgs('garbage'))
-  assert.deepEqual(parseRewindArgs(undefined), { uptoSeq: undefined }, '非字符串输入按无参数处理，即截断全部')
+  assert.deepEqual(parseExcerptArgs(''), { uptoSeq: undefined })
+  assert.deepEqual(parseExcerptArgs('   '), { uptoSeq: undefined })
+  assert.deepEqual(parseExcerptArgs('--upto 12'), { uptoSeq: 12 })
+  assert.deepEqual(parseExcerptArgs('  --upto   7  '), { uptoSeq: 7 })
+  assert.deepEqual(parseExcerptArgs('--upto 0'), { uptoSeq: 0 })
+  assert.ok('error' in parseExcerptArgs('--upto'))
+  assert.ok('error' in parseExcerptArgs('--upto abc'))
+  assert.ok('error' in parseExcerptArgs('--upto -1'))
+  assert.ok('error' in parseExcerptArgs('garbage'))
+  assert.deepEqual(parseExcerptArgs(undefined), { uptoSeq: undefined }, '非字符串输入按无参数处理，即截断全部')
 }
 
 console.log('range.test.mjs: OK')

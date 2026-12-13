@@ -1,16 +1,16 @@
 {
-  "name": "dsh-session-rewind",
+  "name": "dsh-session-excerpt",
   "version": "0.1.0",
   "description": "Truncate older conversation context from the model without deleting session history, with an on-demand recall tool.",
   "type": "module",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/FF-KTA-RW/dsh-session-rewind.git"
+    "url": "git+https://github.com/FF-KTA-RW/dsh-session-excerpt.git"
   },
-  "homepage": "https://github.com/FF-KTA-RW/dsh-session-rewind#readme",
+  "homepage": "https://github.com/FF-KTA-RW/dsh-session-excerpt#readme",
   "bugs": {
-    "url": "https://github.com/FF-KTA-RW/dsh-session-rewind/issues"
+    "url": "https://github.com/FF-KTA-RW/dsh-session-excerpt/issues"
   },
   "keywords": [
     "deepseek-harness",
@@ -18,7 +18,7 @@
     "dsh-plugin",
     "context",
     "truncate",
-    "rewind"
+    "excerpt"
   ],
   "engines": {
     "dsh": ">=0.2.2-rc.5 <0.3.0-0",

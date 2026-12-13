@@ -1,8 +1,8 @@
 /**
  * 会话截断 — Host 半侧。
  *
- * 提供 `/rewind` 指令与 `session_rewind_recall` 工具：
- * - `/rewind` 把模型可见上下文截断到指定位置，历史记录完整保留；
+ * 提供 `/excerpt` 指令与 `session_excerpt_recall` 工具：
+ * - `/excerpt` 把模型可见上下文截断到指定位置，历史记录完整保留；
  * - 找回工具支持状态清单、关键词检索、时间筛选与以某条为中心的前后展开。
  *
  * 可选的 schemastery 与 tokenMeter 都按「解析不到则降级」处理，
@@ -10,8 +10,8 @@
  */
 
 import {
-  REWIND_USAGE,
-  parseRewindArgs,
+  EXCERPT_USAGE,
+  parseExcerptArgs,
   selectTruncateRange,
 } from './range.js'
 import {
@@ -30,13 +30,13 @@ import {
 } from './recall.js'
 
 /** Cordis 插件名。 */
-export const name = 'session-rewind'
+export const name = 'session-excerpt'
 
 /** 只需要命令注册表；tools 缺失时只跳过找回工具。 */
 export const inject = ['commands']
 
-/** `/rewind` 的描述文案，按语言取。 */
-const REWIND_DESCRIPTIONS = {
+/** `/excerpt` 的描述文案，按语言取。 */
+const EXCERPT_DESCRIPTIONS = {
   zh: '在不删除会话历史记录的情况下，截断较旧的对话上下文',
   en: 'Truncate older conversation context without deleting session history',
 }
@@ -59,7 +59,7 @@ export const Config = z === undefined || typeof z.object !== 'function'
     })
 
 /**
- * 决定 `/rewind` 描述用哪种语言。
+ * 决定 `/excerpt` 描述用哪种语言。
  *
  * DSH 的界面语言偏好存在原生壳的 IPC 桥里，宿主侧服务拿不到；
  * 因此 `auto` 退而读取宿主进程自身的区域设置（`Intl`），
@@ -93,7 +93,7 @@ function resolveConfig(rawConfig) {
 
 /** 找回工具给模型的说明，要点是多轮批量调用与各类检索能力。 */
 const RECALL_TOOL_DESCRIPTION = [
-  'Read back conversation that /rewind removed from the model context, or search this session\'s earlier messages.',
+  'Read back conversation that /excerpt removed from the model context, or search this session\'s earlier messages.',
   'The full transcript stays on local disk; nothing is sent unless you call this tool.',
   '',
   'Call it with no arguments to learn how many truncations happened and when.',
@@ -165,13 +165,13 @@ function estimateTokens(ctx, session, shadowedSeqs) {
 }
 
 /**
- * 执行一次 `/rewind`。
+ * 执行一次 `/excerpt`。
  * @param {object} ctx Cordis 上下文
  * @param {{ agent: object, rawInput: string, commandId: string }} invocation 命令调用
  * @returns {Promise<{ kind: 'success'|'error', text: string, sourceEventSeq?: number }>}
  */
-async function runRewind(ctx, invocation) {
-  const parsed = parseRewindArgs(invocation.rawInput)
+async function runExcerpt(ctx, invocation) {
+  const parsed = parseExcerptArgs(invocation.rawInput)
   if ('error' in parsed) return { kind: 'error', text: parsed.error }
 
   const agent = invocation.agent
@@ -272,18 +272,18 @@ export function apply(ctx, rawConfig) {
   const language = resolveDescriptionLanguage(rawConfig)
 
   ctx.commands.register({
-    definitionId: 'dsh-session-rewind/rewind',
-    name: 'rewind',
-    description: REWIND_DESCRIPTIONS[language],
+    definitionId: 'dsh-session-excerpt/excerpt',
+    name: 'excerpt',
+    description: EXCERPT_DESCRIPTIONS[language],
     input: { hint: '--upto <seq>（省略则截断全部）' },
-    handler: invocation => runRewind(ctx, invocation),
+    handler: invocation => runExcerpt(ctx, invocation),
   })
 
   const tools = typeof ctx.get === 'function' ? ctx.get('tools') : undefined
   if (tools === undefined || typeof tools.register !== 'function') return
 
   tools.register({
-    name: 'session_rewind_recall',
+    name: 'session_excerpt_recall',
     description: RECALL_TOOL_DESCRIPTION,
     parameters: {
       type: 'object',
@@ -346,4 +346,4 @@ export function apply(ctx, rawConfig) {
   })
 }
 
-export { REWIND_USAGE }
+export { EXCERPT_USAGE }

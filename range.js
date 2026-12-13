@@ -94,19 +94,19 @@ export function selectTruncateRange(input) {
 }
 
 /** 用法说明文案，命令与工具共用一处。 */
-export const REWIND_USAGE = '用法：/rewind（截断全部）或 /rewind --upto <seq>（截断到指定位置）'
+export const EXCERPT_USAGE = '用法：/excerpt（截断全部）或 /excerpt --upto <seq>（截断到指定位置）'
 
 /**
- * 解析 `/rewind` 的参数。
+ * 解析 `/excerpt` 的参数。
  * @param {unknown} rawInput 命令名之后的原始输入
  * @returns {{ uptoSeq: number | undefined } | { error: string }}
  */
-export function parseRewindArgs(rawInput) {
+export function parseExcerptArgs(rawInput) {
   const text = typeof rawInput === 'string' ? rawInput.trim() : ''
   if (text === '') return { uptoSeq: undefined }
   const match = /^--upto\s+(\d+)$/u.exec(text)
-  if (match === null) return { error: REWIND_USAGE }
+  if (match === null) return { error: EXCERPT_USAGE }
   const uptoSeq = Number(match[1])
-  if (!Number.isSafeInteger(uptoSeq) || uptoSeq < 0) return { error: REWIND_USAGE }
+  if (!Number.isSafeInteger(uptoSeq) || uptoSeq < 0) return { error: EXCERPT_USAGE }
   return { uptoSeq }
 }

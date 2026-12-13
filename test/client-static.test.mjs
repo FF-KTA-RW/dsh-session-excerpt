@@ -23,7 +23,7 @@ const source = readFileSync(join(root, 'client.js'), 'utf8')
     'client.js 必须通过 __ModuleLoader__.load 注册',
   )
   assert.ok(
-    source.includes("id: 'dsh-session-rewind'"),
+    source.includes("id: 'dsh-session-excerpt'"),
     '模块 id 必须等于包名',
   )
   assert.ok(
@@ -62,7 +62,7 @@ const source = readFileSync(join(root, 'client.js'), 'utf8')
 // ── 截断语义：命令名与参数格式 ───────────────────────────────────────
 {
   assert.ok(
-    source.includes('/rewind --upto ${seq}'),
+    source.includes('/excerpt --upto ${seq}'),
     '按钮必须把 seq 编码成 --upto 参数传给宿主命令',
   )
 }
