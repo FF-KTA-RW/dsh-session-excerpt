@@ -423,4 +423,104 @@ function seededSession() {
   }
 }
 
+// ── 开关 + 锚点：设置期校验与分流 ───────────────────────────────────
+{
+  const { configureSessionRecords } = await import('../index.js')
+  const { FLOOR_RECORD_TYPE } = await import('../floor.js')
+
+  const OPEN = '<system-reminder>'
+  const CLOSE = '</system-reminder>'
+
+  const instruction = (text, digest, action) => ({
+    role: 'user',
+    content: [{ type: 'text', text }],
+    source: { kind: 'agent-instructions', form: 'instructions', changes: [{ action, scope: 'AGENTS.md', path: 'AGENTS.md', digest }] },
+  })
+
+  const baseline = [OPEN, 'Instructions from: AGENTS.md', '', 'goal: ship', CLOSE].join('\n')
+  const update = [OPEN, 'Updated instructions from: AGENTS.md', '', 'This file changed after it was loaded. Use the following content instead of the previously loaded instructions from this file.', '', 'goal: ship faster', CLOSE].join('\n')
+
+  /** 系统 + 指令基线与更新 + 两轮对话，回合已闭合。 */
+  const buildSession = () => fakeAgentSession([
+    { type: 'system/message', surfaceOp: 'append', data: { message: { role: 'system', content: [] } } },
+    { type: 'user/message', surfaceOp: 'append', data: instruction(baseline, 'd1', 'set') },
+    { type: 'turn/start', data: { turn: 1 } },
+    { type: 'user/message', surfaceOp: 'append', data: { role: 'user', content: [{ type: 'text', text: '你好' }] } },
+    { type: 'assistant/message', surfaceOp: 'append', data: { message: { role: 'assistant', content: [] } } },
+    { type: 'turn/end', data: { turn: 1 } },
+    { type: 'user/message', surfaceOp: 'append', data: instruction(update, 'd2', 'replace') },
+    { type: 'user/message', surfaceOp: 'append', data: { role: 'user', content: [{ type: 'text', text: '继续' }] } },
+  ])
+
+  configureSessionRecords({
+    appendPluginRecord: (session, type, data) => session.append(type, data).seq,
+    pluginRecordOf: event => (event?.type === FLOOR_RECORD_TYPE ? { type: event.type, data: event.data } : undefined),
+  })
+
+  // 1. 设置期校验：锚点不在可见上下文里 → 当场失败且不写记录
+  {
+    const { ctx, commands } = fakeCtx()
+    apply(ctx, {})
+    const session = buildSession()
+    const before = session.seq
+    const result = await commands[0].handler({ agent: { session }, rawInput: '--anchor 99', commandId: 'v1' })
+    assert.equal(result.kind, 'error', `期望当场报错，实际：${result.text}`)
+    assert.ok(result.text.includes('不在当前可见上下文'), result.text)
+    assert.equal(session.seq, before, '校验失败时不得写记录')
+  }
+
+  // 2. 设置锚点：记录里带上轮次
+  {
+    const { ctx, commands } = fakeCtx()
+    apply(ctx, {})
+    const session = buildSession()
+    const result = await commands[0].handler({ agent: { session }, rawInput: '--anchor 3', commandId: 'v2' })
+    assert.equal(result.kind, 'success', result.text)
+    const record = session.log.filter(event => event.type === FLOOR_RECORD_TYPE).at(-1)
+    assert.notEqual(record, undefined)
+    assert.equal(record.data.at, 3)
+    assert.equal(record.data.keepPrompt, true)
+    assert.equal(record.data.turn, 1, '轮次应由宿主算好存下来')
+    assert.ok(result.text.includes('第 1 轮'), result.text)
+  }
+
+  // 3. 有锚点 + 最新指令在锚点之后：头部不动，差异追加到检查点之后
+  {
+    const { ctx, commands } = fakeCtx()
+    apply(ctx, {})
+    const session = buildSession()
+    await commands[0].handler({ agent: { session }, rawInput: '--anchor 3', commandId: 'v3a' })
+    const result = await commands[0].handler({ agent: { session }, rawInput: '', commandId: 'v3b' })
+    assert.equal(result.kind, 'success', result.text)
+    assert.ok(result.text.includes('提示词差异'), result.text)
+
+    const replacedBaseline = session.log.some(event => event.type === 'user/message'
+      && event.surfaceOp?.op === 'replace' && event.surfaceOp.startSeq === 1)
+    assert.equal(replacedBaseline, false, '有锚点时不得改写头部（会打掉前缀缓存）')
+
+    const appended = session.log.filter(event => event.type === 'user/message'
+      && event.data?.source?.kind === 'agent-instructions'
+      && event.surfaceOp === 'append').at(-1)
+    assert.notEqual(appended, undefined, '必须追加一条指令更新')
+    assert.equal(appended.data.source.changes[0].digest, 'd2', '必须带最新 digest，否则宿主会再注入一份')
+    const body = String(appended.data.content?.[0]?.text ?? '')
+    assert.ok(body.includes('+ goal: ship faster'), '追加内容应是差异而不是无法辨认的全文')
+  }
+
+  // 4. 开关关闭：不合并也不追加
+  {
+    const { ctx, commands } = fakeCtx()
+    apply(ctx, {})
+    const session = buildSession()
+    await commands[0].handler({ agent: { session }, rawInput: '--keep-prompt off', commandId: 'v4a' })
+    const result = await commands[0].handler({ agent: { session }, rawInput: '', commandId: 'v4b' })
+    assert.equal(result.kind, 'success', result.text)
+    assert.equal(
+      session.log.some(event => event.type === 'user/message' && event.data?.source?.kind === 'agent-instructions' && event.surfaceOp === 'append' && event.seq > 7),
+      false,
+      '关闭时不得追加指令更新',
+    )
+  }
+}
+
 console.log('host.test.mjs: OK')

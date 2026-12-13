@@ -87,21 +87,35 @@ const source = readFileSync(join(root, 'client.js'), 'utf8')
   )
 }
 
-// ── 截断上限按钮与三档取值 ───────────────────────────────────────────
+// ── 截断上限：每轮按钮 + 顶部控件 ──────────────────────────────────
 {
+  // 每轮按钮：设置/清除锚点
   assert.ok(source.includes('设为截断上限'), '必须提供上限按钮')
+  assert.ok(source.includes('已设为截断上限'), '已设置时必须能看出来')
   assert.ok(
-    source.includes('/excerpt --floor ${value}'),
-    '上限按钮必须通过宿主命令设置，而不是自己记状态',
+    source.includes('/excerpt --anchor ${seq}'),
+    '设置锚点必须走宿主命令，而不是客户端自记状态',
   )
-  for (const id of ['system', 'prompt', 'at']) {
-    assert.ok(source.includes(`{ id: '${id}',`), `菜单必须包含 ${id} 档`)
-  }
-  assert.ok(source.includes('`at:${seq}`'), '「从此处」档必须把 seq 编码进 at: 取值')
-  assert.ok(source.includes('runFloor'), '上限按钮必须通过注入拿 runFloor')
-  assert.ok(source.includes('runExcerpt, runFloor'), '两个按钮共用同一次槽位注册')
-  assert.ok(source.includes("role: 'menuitem'"), '菜单项必须具备 menuitem 语义')
-  assert.ok(source.includes('role: \'alert\''), '设置失败必须可见')
+  assert.ok(source.includes('/excerpt --anchor none'), '再次点击必须能清除锚点')
+  assert.ok(source.includes("'data-dsh-seq'"), '按钮要挂 seq，顶部跳转才找得到目标')
+
+  // 顶部控件：开关 + 跳转
+  assert.ok(
+    source.includes("'conversation.session.header.utilities'"),
+    '开关与跳转放在会话页顶部，而不是每轮对话后面',
+  )
+  assert.ok(source.includes('/excerpt --keep-prompt ${'), '开关必须走宿主命令')
+  assert.ok(source.includes('跳转至截断上限'), '必须提供跳转入口')
+  assert.ok(source.includes('scrollIntoView'), '跳转要真的滚动')
+  assert.ok(source.includes('第 ${floor.turn} 轮'), '悬停要能显示轮次')
+  assert.ok(source.includes('在当前视图之外'), '目标不可见时必须有降级提示')
+
+  // 镜像与错误可见性
+  assert.ok(source.includes('localStorage'), '客户端镜像要能跨刷新保留')
+  assert.ok(source.includes("role: 'alert'"), '设置失败必须可见')
+
+  // 旧的三档菜单应当已经退场
+  assert.equal(source.includes('FLOOR_OPTIONS'), false, '三档菜单已被开关 + 锚点取代')
 }
 
 console.log('client-static.test.mjs: OK')

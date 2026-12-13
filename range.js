@@ -105,10 +105,10 @@ export function selectTruncateRange(input) {
 }
 
 /** 用法说明文案，命令与工具共用一处。 */
-export const EXCERPT_USAGE = '用法：/excerpt（按已保存的上限截断全部）、'
+export const EXCERPT_USAGE = '用法：/excerpt（按已保存的上限截断）、'
   + '/excerpt --upto <seq>（截断到指定位置）、'
-  + '/excerpt --floor system|prompt|at:<seq>（设置上限）、'
-  + '两者可组合。'
+  + '/excerpt --anchor <seq>|none（设/清截断上限）、'
+  + '/excerpt --keep-prompt on|off（是否合并用户提示词）。'
 
 /**
  * 解析 `/excerpt` 的参数。
@@ -116,27 +116,47 @@ export const EXCERPT_USAGE = '用法：/excerpt（按已保存的上限截断全
  * 逐 token 顺序消费：带值的参数在消费掉自己的取值后跳过该 token，
  * 因此不会把同一个取值解析两次，也不会误把取值当成位置参数。
  * @param {unknown} rawInput 命令名之后的原始输入
- * @returns {{ floor?: object, uptoSeq?: number } | { error: string }}
+ * @returns {{ floor?: object, uptoSeq?: number, anchor?: number | null, keepPrompt?: boolean } | { error: string }}
  */
 export function parseExcerptArgs(rawInput) {
   const text = typeof rawInput === 'string' ? rawInput.trim() : ''
-  if (text === '') return { floor: undefined, uptoSeq: undefined }
+  if (text === '') return { floor: undefined, uptoSeq: undefined, anchor: undefined, keepPrompt: undefined }
 
   const tokens = text.split(/\s+/u)
   let floor
   let uptoSeq
+  let anchor
+  let keepPrompt
   for (let i = 0; i < tokens.length; i += 1) {
     const token = tokens[i]
-    const inline = /^--([a-z]+)=(.+)$/u.exec(token)
+    const inline = /^--([a-z-]+)=(.+)$/u.exec(token)
     const name = inline === null ? token : `--${inline[1]}`
     const value = inline === null ? tokens[i + 1] : inline[2]
+    const consume = () => { if (inline === null) i += 1 }
 
+    if (name === '--anchor') {
+      if (value === undefined) return { error: EXCERPT_USAGE }
+      if (value === 'none') { anchor = null; consume(); continue }
+      if (!/^\d+$/u.test(value)) return { error: EXCERPT_USAGE }
+      const seq = Number(value)
+      if (!Number.isSafeInteger(seq)) return { error: EXCERPT_USAGE }
+      anchor = seq
+      consume()
+      continue
+    }
+    if (name === '--keep-prompt') {
+      if (value === 'on') keepPrompt = true
+      else if (value === 'off') keepPrompt = false
+      else return { error: EXCERPT_USAGE }
+      consume()
+      continue
+    }
     if (name === '--floor') {
       if (value === undefined) return { error: EXCERPT_USAGE }
       const parsed = parseFloorArg(value)
       if ('error' in parsed) return { error: parsed.error }
       floor = parsed.floor
-      if (inline === null) i += 1
+      consume()
       continue
     }
     if (name === '--upto') {
@@ -144,7 +164,7 @@ export function parseExcerptArgs(rawInput) {
       const parsed = Number(value)
       if (!Number.isSafeInteger(parsed)) return { error: EXCERPT_USAGE }
       uptoSeq = parsed
-      if (inline === null) i += 1
+      consume()
       continue
     }
     if (/^\d+$/u.test(token)) {
@@ -155,5 +175,5 @@ export function parseExcerptArgs(rawInput) {
     }
     return { error: EXCERPT_USAGE }
   }
-  return { floor, uptoSeq }
+  return { floor, uptoSeq, anchor, keepPrompt }
 }

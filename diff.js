@@ -108,3 +108,36 @@ export function renderDiff(path, diff, options = {}) {
   const body = diff.lines.map(line => (line.op === ' ' ? `  ${line.text}` : `${line.op} ${line.text}`))
   return [...head, '```text', ...body, '```', '</system-reminder>'].join('\n')
 }
+
+
+/**
+ * 把多个文件的差异渲染成**一条**指令消息。
+ *
+ * 宿主自己的多文件更新就是「一个 `<system-reminder>` 里若干 `Updated instructions from:` 段」，
+ * 沿用同一形状，模型与后续解析都不会意外。
+ * @param {ReadonlyArray<{ path: string, diff: { lines: Array<{ op: ' ' | '-' | '+', text: string }> } | null, fallbackText?: string }>} items 每文件一项
+ * @returns {string} 消息正文
+ */
+export function renderInstructionUpdate(items) {
+  const parts = ['<system-reminder>']
+  items.forEach((item, index) => {
+    if (index > 0) parts.push('')
+    parts.push(
+      `Updated instructions from: ${item.path}`,
+      '',
+      'This file changed after it was loaded. Only the changed lines are below; use them in place of the previously loaded instructions from this file.',
+      '',
+      '```text',
+    )
+    if (item.diff === null) {
+      parts.push(typeof item.fallbackText === 'string' ? item.fallbackText : '')
+    } else {
+      for (const line of item.diff.lines) {
+        parts.push(line.op === ' ' ? `  ${line.text}` : `${line.op} ${line.text}`)
+      }
+    }
+    parts.push('```')
+  })
+  parts.push('</system-reminder>')
+  return parts.join('\n')
+}

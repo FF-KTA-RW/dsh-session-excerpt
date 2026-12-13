@@ -16,13 +16,16 @@ import {
 } from './range.js'
 import {
   FLOOR_RECORD_TYPE,
+  anchorIndexOf,
   describeFloor,
+  findInstructionSpan,
   isInstructionNode,
   latestFloor,
   resolveFloorIndex,
   writeFloorRecord,
 } from './floor.js'
-import { mergeInstructionMessages } from './merge.js'
+import { instructionDeltas, mergeInstructionMessages } from './merge.js'
+import { diffLines, maxLinesExceeded, renderInstructionUpdate } from './diff.js'
 import {
   describeError,
   findOpenTurn,
@@ -231,23 +234,47 @@ async function runExcerpt(ctx, invocation) {
   const parsed = parseExcerptArgs(invocation.rawInput)
   if ('error' in parsed) return { kind: 'error', text: parsed.error }
 
-  const agent = invocation.agent
-  const session = agent?.session
+  const session = invocation.agent?.session
   if (session === undefined) return { kind: 'error', text: '找不到当前会话。' }
 
-  // 设置上限只写记录、不碰 surface，因此不受回合进行与压缩锁的限制。
-  if (parsed.floor !== undefined) {
+  const nodes = session.surface.nodes
+  const eventAt = seq => session.eventAt(seq)
+  const current = latestFloor(collectEvents(session), readFloorRecord)
+
+  // ── 设置类操作：先校验、再写记录 ─────────────────────────────────
+  // 设置只写一条日志记录，不碰 surface，所以不受「回合进行中」限制；
+  // 但锚点必须当场校验，否则用户要等到截断时才知道这一步本来就不可能。
+  const isSetting = parsed.floor !== undefined || parsed.anchor !== undefined || parsed.keepPrompt !== undefined
+  if (isSetting) {
+    const next = { ...current }
+    if (parsed.floor !== undefined) {
+      next.keepPrompt = parsed.floor.keepPrompt
+      next.at = parsed.floor.at
+      next.turn = undefined
+    }
+    if (parsed.keepPrompt !== undefined) next.keepPrompt = parsed.keepPrompt
+    if (parsed.anchor !== undefined) {
+      if (parsed.anchor === null) {
+        next.at = undefined
+        next.turn = undefined
+      } else {
+        const anchored = anchorIndexOf({ floor: { at: parsed.anchor }, nodes, eventAt })
+        if ('error' in anchored) return { kind: 'error', text: anchored.error }
+        next.at = parsed.anchor
+        next.turn = turnOfSeq(session, parsed.anchor)
+      }
+    }
     try {
-      writeFloorRecord(session, parsed.floor, sessionRecords)
+      writeFloorRecord(session, { keepPrompt: next.keepPrompt, at: next.at, turn: next.turn }, sessionRecords)
     } catch (error) {
       return { kind: 'error', text: describeError(error) }
     }
     if (parsed.uptoSeq === undefined) {
-      return { kind: 'success', text: `已设置截断上限：${describeFloor(parsed.floor)}。` }
+      return { kind: 'success', text: `已设置截断上限：${describeFloor(next)}。` }
     }
   }
 
-  // 截断会改动 surface，必须等回合结束，避免与流式写入竞争。
+  // ── 截断 ────────────────────────────────────────────────────────
   if (findOpenTurn(session) !== null) {
     return { kind: 'error', text: '当前回合仍在进行，请等它结束后再截断。' }
   }
@@ -255,25 +282,25 @@ async function runExcerpt(ctx, invocation) {
     return { kind: 'error', text: '已有压缩正在进行，请稍后再试。' }
   }
 
-  const floor = parsed.floor ?? latestFloor(collectEvents(session), readFloorRecord)
-  const resolved = resolveFloorIndex({
-    floor,
-    nodes: session.surface.nodes,
-    eventAt: seq => session.eventAt(seq),
-  })
+  // 设置与截断可以同一次调用完成，所以重新读一次上限。
+  const floor = isSetting ? latestFloor(collectEvents(session), readFloorRecord) : current
+  const resolved = resolveFloorIndex({ floor, nodes, eventAt })
   if ('error' in resolved) return { kind: 'error', text: resolved.error }
 
-  /** 合并产生的说明，追加到成功文案里。 */
+  /** 结果里附加的说明。 */
   let mergeNote = ''
+  /** 检查点之后要追加的指令更新（有锚点时才会用到）。 */
+  let trailingInstruction
   let floorIndex = resolved.index
 
-  if (floor.keepPrompt !== false && resolved.span !== undefined) {
+  if (floor.at === undefined && floor.keepPrompt !== false && resolved.span !== undefined) {
+    // 无锚点：保留段只有「系统提示词 + 指令」，改写头部几乎不吃缓存，
+    // 换来的是上下文里只剩一份最新指令。
     const { first, last } = resolved.span
-    // 首尾之间夹着普通对话与工具结果，只有真正的指令消息才能进合并输入。
     const entries = []
     for (let i = first; i <= last; i += 1) {
-      const seq = session.surface.nodes[i]
-      const event = session.eventAt(seq)
+      const seq = nodes[i]
+      const event = eventAt(seq)
       if (!isInstructionNode(event)) continue
       entries.push({ seq, message: event?.data })
     }
@@ -283,8 +310,8 @@ async function runExcerpt(ctx, invocation) {
       floorIndex = last
       mergeNote = '（工作区指令未能合并，已保留全部副本）'
     } else {
-      const baselineSeq = session.surface.nodes[first]
-      const baseline = session.eventAt(baselineSeq)?.data ?? {}
+      const baselineSeq = nodes[first]
+      const baseline = eventAt(baselineSeq)?.data ?? {}
       try {
         rewriteSurfaceNode(session, 'user/message', {
           ...baseline,
@@ -299,16 +326,47 @@ async function runExcerpt(ctx, invocation) {
         mergeNote = `（工作区指令合并写入失败，已保留全部副本：${describeError(error)}）`
       }
     }
+  } else if (floor.at !== undefined && floor.keepPrompt !== false) {
+    // 有锚点：头部一动不动（保住 [0..锚点] 的前缀缓存），
+    // 只把「最新指令相对基线」的差异挂到检查点之后。
+    const span = findInstructionSpan(nodes, eventAt)
+    if (span !== null && span.last > floorIndex) {
+      const entries = []
+      for (let i = span.first; i <= span.last; i += 1) {
+        const seq = nodes[i]
+        const event = eventAt(seq)
+        if (!isInstructionNode(event)) continue
+        entries.push({ seq, message: event?.data })
+      }
+      const deltas = instructionDeltas(entries)
+      if (deltas !== null) {
+        const changed = deltas.filter(delta => delta.baseline !== delta.latest && delta.changes.length > 0)
+        if (changed.length > 0) {
+          const sections = changed.map(delta => ({
+            path: delta.path,
+            diff: maxLinesExceeded(delta.latest) ? null : diffLines(delta.baseline, delta.latest),
+            fallbackText: delta.latest,
+          }))
+          // 每个文件只保留**最新**一次变更记录：带错 digest 会让宿主认为可见状态过期，
+          // 下一轮再注入一份全文，追加的意义就没了。
+          const changes = []
+          for (const delta of changed) {
+            for (const change of delta.changes) {
+              const index = changes.findIndex(existing => existing.path === change.path)
+              if (index === -1) changes.push(change)
+              else changes[index] = change
+            }
+          }
+          trailingInstruction = { text: renderInstructionUpdate(sections), changes }
+          mergeNote = `（已携带 ${changed.length} 个文件的提示词差异）`
+        }
+      }
+    }
   }
 
   let range
   try {
-    range = selectTruncateRange({
-      nodes: session.surface.nodes,
-      eventAt: seq => session.eventAt(seq),
-      uptoSeq: parsed.uptoSeq,
-      floorIndex,
-    })
+    range = selectTruncateRange({ nodes, eventAt, uptoSeq: parsed.uptoSeq, floorIndex })
   } catch (error) {
     return { kind: 'error', text: `无法计算截断区间：${describeError(error)}` }
   }
@@ -331,6 +389,7 @@ async function runExcerpt(ctx, invocation) {
       range,
       shadowedTokenCount,
       sourceCommandId: invocation.commandId,
+      trailingInstruction,
     })
     return {
       kind: 'success',
@@ -344,12 +403,20 @@ async function runExcerpt(ctx, invocation) {
 }
 
 /**
- * 执行一次查回查询。
- * @param {object} session 会话
- * @param {Record<string, unknown>} args 工具入参
- * @param {{ limit: number, maxChars: number }} resolved 已解析配置
- * @returns {string} 供模型阅读的纯文本
+ * 找某条消息所属的轮次。
+ * @param {{ eventAt: (seq: number) => ({ type?: string, data?: any } | undefined) }} session 会话
+ * @param {number} seq 事件 seq
+ * @returns {number | undefined} 轮次编号
  */
+function turnOfSeq(session, seq) {
+  let turn
+  for (let i = 0; i <= seq; i += 1) {
+    const event = session.eventAt(i)
+    if (event?.type === 'turn/start') turn = event.data?.turn
+  }
+  return typeof turn === 'number' ? turn : undefined
+}
+
 function runRecall(session, args, resolved) {
   const events = collectEvents(session)
   const truncations = listTruncations(events)

@@ -62,6 +62,11 @@ window.__ModuleLoader__.load({
 .dsh-floor-item{height:28px;padding:0 10px;border:0;border-radius:6px;background:transparent;color:inherit;font-size:12px;text-align:left;cursor:pointer;white-space:nowrap}
 .dsh-floor-item:hover{background:var(--dsw-alias-bg-secondary,rgba(128,128,128,.12))}
 .dsh-floor-error{color:var(--dsw-alias-danger,#d33);font-size:12px}
+.dsh-floor-toggle{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 8px;border:1px solid var(--dsw-alias-border-secondary,rgba(128,128,128,.32));border-radius:6px;background:transparent;color:var(--dsw-alias-text-secondary,inherit);font-size:12px;line-height:1;cursor:pointer;white-space:nowrap}
+.dsh-floor-toggle[data-on="true"]{border-color:var(--dsw-alias-brand-primary,#2b6cff);color:var(--dsw-alias-brand-primary,#2b6cff)}
+.dsh-floor-jump{display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 8px;border:1px dashed var(--dsw-alias-border-secondary,rgba(128,128,128,.32));border-radius:6px;background:transparent;color:var(--dsw-alias-text-secondary,inherit);font-size:12px;line-height:1;cursor:pointer;white-space:nowrap}
+.dsh-floor-jump:hover:not(:disabled){border-style:solid}
+.dsh-floor-jump:disabled{opacity:.45;cursor:default}
 `
 
     /**
@@ -181,28 +186,156 @@ window.__ModuleLoader__.load({
             : E('span', { className: 'dsh-truncate-error', role: 'alert' }, String(error)))
     }
 
-    /**
-     * 三档截断上限的菜单项。
-     *
-     * 取值字符串与宿主命令共用同一套（`system` / `prompt` / `at:<seq>`），
-     * 客户端不解释语义，也不在这里判断哪一档可用——不可用时宿主会明确报错。
-     */
-    const FLOOR_OPTIONS = [
-      { id: 'system', label: '保留系统提示词' },
-      { id: 'prompt', label: '保留到用户提示词' },
-      { id: 'at', label: '从此处开始保留' },
-    ]
+    // ── 上限状态：客户端镜像 ─────────────────────────────────────
+    // 权威数据在会话日志里，客户端拿不到读取接口，因此维护一份镜像：
+    // 每次设置后由命令结果更新，并落到 localStorage（刷新后仍在）。
+    const FLOOR_STORAGE_PREFIX = 'dsh-session-excerpt:floor:'
+    const floorCache = new Map()
+    const floorListeners = new Set()
+
+    /** 读 localStorage 里该会话的镜像。 */
+    function storedFloor(sessionId) {
+      try {
+        const raw = globalThis.localStorage?.getItem(FLOOR_STORAGE_PREFIX + sessionId)
+        return raw === null || raw === undefined ? undefined : JSON.parse(raw)
+      } catch {
+        return undefined
+      }
+    }
+
+    /** 取该会话的上限镜像；没有就按默认（合并开启、无锚点）。 */
+    function getFloor(sessionId) {
+      if (typeof sessionId !== 'string') return { keepPrompt: true, at: undefined, turn: undefined }
+      if (!floorCache.has(sessionId)) {
+        const stored = storedFloor(sessionId)
+        floorCache.set(sessionId, stored ?? { keepPrompt: true, at: undefined, turn: undefined })
+      }
+      return floorCache.get(sessionId)
+    }
+
+    /** 更新镜像并通知所有订阅者。 */
+    function setFloor(sessionId, next) {
+      if (typeof sessionId !== 'string') return
+      floorCache.set(sessionId, next)
+      try {
+        globalThis.localStorage?.setItem(FLOOR_STORAGE_PREFIX + sessionId, JSON.stringify(next))
+      } catch {
+        // 存不下就只留内存，不影响本次会话。
+      }
+      for (const listener of floorListeners) listener()
+    }
+
+    /** 订阅镜像变化。 */
+    function useFloor(sessionId) {
+      const [, bump] = React.useState(0)
+      React.useEffect(() => {
+        const listener = () => bump(value => value + 1)
+        floorListeners.add(listener)
+        return () => { floorListeners.delete(listener) }
+      }, [])
+      return getFloor(sessionId)
+    }
 
     /**
-     * 「设为截断上限」按钮：点开三档菜单，执行 `/excerpt --floor <取值>`。
+     * 从命令结果里取上限。
      *
-     * 只设置上限，不执行截断——截断仍由旁边的「✂ 截断」按钮触发，
-     * 这样同一套宿主实现既能「先定范围再截」，也能反复按同一条界线截。
+     * 宿主把设置结果渲染成「已设置截断上限：at:21 (第 2 轮)。」，这里把它读回镜像，
+     * 免得客户端再猜一次轮次。
+     * @param {unknown} result 命令结果
+     * @param {object} fallback 读不出来时的兜底
+     * @returns {object} 上限镜像
+     */
+    function floorFromResult(result, fallback) {
+      const text = String(result?.value?.text ?? result?.text ?? '')
+      const turn = /第 (\d+) 轮/u.exec(text)
+      const at = /at:(\d+)/u.exec(text)
+      const keepPrompt = text.includes('off') ? false : true
+      return {
+        keepPrompt,
+        at: at === null ? fallback.at : Number(at[1]),
+        turn: turn === null ? fallback.turn : Number(turn[1]),
+      }
+    }
+
+    /**
+     * 会话页顶部的两个控件：用户提示词开关 + 跳转到截断上限。
+     *
+     * 放在 header utilities 而不是每轮对话后面——它描述的是整个会话的策略，
+     * 不是某一条消息的属性。
+     * @param {object} props 槽位 props
+     */
+    function HeaderControls(props) {
+      const sessionId = props.sessionId ?? props.session?.id ?? props.id
+      const floor = useFloor(sessionId)
+      const [busy, setBusy] = React.useState(false)
+      const [error, setError] = React.useState(undefined)
+
+      const keep = floor.keepPrompt !== false
+      const anchored = typeof floor.at === 'number'
+
+      const toggleKeep = () => {
+        if (busy || typeof sessionId !== 'string') return
+        setBusy(true)
+        setError(undefined)
+        Promise.resolve()
+          .then(() => ctx.remote.commands.execute(sessionId, `/excerpt --keep-prompt ${keep ? 'off' : 'on'}`, []))
+          .then((result) => {
+            if (result !== undefined && result !== null && result.ok === false) {
+              throw new Error(result.error?.message ?? '设置失败')
+            }
+            setFloor(sessionId, { ...getFloor(sessionId), keepPrompt: !keep })
+          })
+          .catch((cause) => { setError(cause instanceof Error ? cause.message : String(cause)) })
+          .finally(() => { setBusy(false) })
+      }
+
+      const jump = () => {
+        if (!anchored) return
+        const node = typeof document === 'undefined'
+          ? null
+          : document.querySelector(`[data-dsh-seq="${floor.at}"]`)
+        if (node === null) {
+          setError('截断上限在当前视图之外，滚动到该位置后再试。')
+          return
+        }
+        setError(undefined)
+        node.scrollIntoView({ block: 'center', behavior: 'smooth' })
+      }
+
+      const turnLabel = typeof floor.turn === 'number' ? `第 ${floor.turn} 轮` : `seq ${floor.at}`
+
+      return E(React.Fragment, null,
+        E('button', {
+          type: 'button',
+          className: 'dsh-floor-toggle',
+          'data-on': keep ? 'true' : 'false',
+          'data-dsh-truncate': 'keep-prompt',
+          title: keep ? '开启：截断时合并用户提示词并保留基线' : '关闭：用户提示词会随对话一起被截断',
+          disabled: busy,
+          'aria-pressed': keep ? 'true' : 'false',
+          onClick: toggleKeep,
+        }, keep ? '⌁ 用户提示词：保留' : '⌁ 用户提示词：不保留'),
+        E('button', {
+          type: 'button',
+          className: 'dsh-floor-jump',
+          'data-dsh-truncate': 'jump',
+          disabled: !anchored,
+          title: anchored ? `截断上限在${turnLabel}，点击跳转` : '还没有设置截断上限',
+          onClick: jump,
+        }, '⇥ 跳转至截断上限'),
+        error === undefined
+          ? null
+          : E('span', { className: 'dsh-floor-error', role: 'alert' }, String(error)))
+    }
+
+    /**
+     * 「设为截断上限」按钮：把当前回答设为保留界线，再点一次清除。
      * @param {object} props 槽位 props
      */
     function FloorAction(props) {
       const { messageId, useChat, runFloor, sessionId } = props
       const useSnap = typeof useChat === 'function' ? useChat : useNoopSelector
+      const floor = useFloor(sessionId)
 
       // 与截断按钮相同的映射：finalNode.seq 才是 durable 的 surface 节点 seq。
       const seq = useSnap((snapshot) => {
@@ -215,49 +348,43 @@ window.__ModuleLoader__.load({
         return undefined
       })
 
-      const [open, setOpen] = React.useState(false)
       const [busy, setBusy] = React.useState(false)
       const [error, setError] = React.useState(undefined)
 
       const available = typeof sessionId === 'string' && typeof runFloor === 'function'
+      const isAnchor = typeof seq === 'number' && floor.at === seq
 
-      const choose = React.useCallback((id) => {
+      const toggle = React.useCallback(() => {
         if (busy) return
-        if (id === 'at' && typeof seq !== 'number') return
-        setOpen(false)
+        if (typeof seq !== 'number') return
         setBusy(true)
         setError(undefined)
-        const value = id === 'at' ? `at:${seq}` : id
+        const args = isAnchor ? '/excerpt --anchor none' : `/excerpt --anchor ${seq}`
         Promise.resolve()
-          .then(() => runFloor(sessionId, value))
+          .then(() => runFloor(sessionId, args))
+          .then((result) => {
+            const base = getFloor(sessionId)
+            setFloor(sessionId, isAnchor
+              ? { ...base, at: undefined, turn: undefined }
+              : floorFromResult(result, { ...base, at: seq }))
+          })
           .catch((cause) => { setError(cause instanceof Error ? cause.message : String(cause)) })
           .finally(() => { setBusy(false) })
-      }, [busy, runFloor, sessionId, seq])
+      }, [busy, isAnchor, runFloor, seq, sessionId])
 
       if (!available) return null
 
-      return E('span', { className: 'dsh-floor-wrap' },
+      return E('span', { className: 'dsh-floor-wrap', 'data-dsh-seq': typeof seq === 'number' ? String(seq) : undefined },
         E('button', {
           type: 'button',
           className: 'dsh-truncate-action',
-          title: '设置截断的保留界线：之后的内容才会被截断',
-          'aria-label': '设为截断上限',
-          'aria-expanded': open ? 'true' : 'false',
+          title: isAnchor ? '点击清除截断上限' : '把这条回答设为保留界线：之后的内容才会被截断',
+          'aria-label': isAnchor ? '已设为截断上限' : '设为截断上限',
+          'aria-pressed': isAnchor ? 'true' : 'false',
           'data-dsh-truncate': 'floor',
           disabled: busy,
-          onClick: () => { setOpen(value => !value) },
-        }, '⌗ 设为截断上限'),
-        open
-          ? E('span', { className: 'dsh-floor-menu', role: 'menu' },
-              ...FLOOR_OPTIONS.map(option => E('button', {
-                key: option.id,
-                type: 'button',
-                role: 'menuitem',
-                className: 'dsh-floor-item',
-                disabled: busy || (option.id === 'at' && typeof seq !== 'number'),
-                onClick: () => { choose(option.id) },
-              }, option.label)))
-          : null,
+          onClick: toggle,
+        }, isAnchor ? '⌗ 已设为截断上限' : '⌗ 设为截断上限'),
         error === undefined
           ? null
           : E('span', { className: 'dsh-floor-error', role: 'alert' }, String(error)))
@@ -356,8 +483,14 @@ window.__ModuleLoader__.load({
        * @param {string} value 上限取值（system / prompt / at:&lt;seq&gt;）
        * @returns {Promise<unknown>}
        */
-      const runFloor = async (sessionId, value) => {
-        const result = await ctx.remote.commands.execute(sessionId, `/excerpt --floor ${value}`, [])
+      /**
+       * 设置/清除截断上限：按钮把完整参数拼好后交给这里。
+       * @param {string} sessionId 会话 id
+       * @param {string} args 命令参数（形如 `--anchor 42` 或 `--anchor none`）
+       * @returns {Promise<unknown>}
+       */
+      const runFloor = async (sessionId, args) => {
+        const result = await ctx.remote.commands.execute(sessionId, `/excerpt ${args}`, [])
         if (result !== undefined && result !== null && result.ok === false) {
           const code = result.error?.code ?? 'unknown'
           const message = result.error?.message ?? '命令执行失败'
@@ -372,6 +505,12 @@ window.__ModuleLoader__.load({
         order: 60,
         inject: () => ({ runExcerpt, runFloor }),
       }, ExcerptActions)), `${NS}: assistant action`)
+
+      ctx.effect(() => slots.inject('conversation.session.header.utilities', () => slots.register({
+        name: 'conversation.session.header.utilities',
+        id: `${NS}.header`,
+        order: 60,
+      }, HeaderControls)), `${NS}: header controls`)
 
       ctx.effect(() => slots.inject('conversation.chat.turnTail', () => slots.register({
         name: 'conversation.chat.turnTail',

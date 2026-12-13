@@ -125,12 +125,12 @@ function system(seq) {
 
 // ── parseExcerptArgs ──────────────────────────────────────────────────
 {
-  const empty = { floor: undefined, uptoSeq: undefined }
+  const empty = { floor: undefined, uptoSeq: undefined, anchor: undefined, keepPrompt: undefined }
   assert.deepEqual(parseExcerptArgs(''), empty)
   assert.deepEqual(parseExcerptArgs('   '), empty)
-  assert.deepEqual(parseExcerptArgs('--upto 12'), { floor: undefined, uptoSeq: 12 })
-  assert.deepEqual(parseExcerptArgs('  --upto   7  '), { floor: undefined, uptoSeq: 7 })
-  assert.deepEqual(parseExcerptArgs('--upto 0'), { floor: undefined, uptoSeq: 0 })
+  assert.deepEqual(parseExcerptArgs('--upto 12'), { floor: undefined, uptoSeq: 12, anchor: undefined, keepPrompt: undefined })
+  assert.deepEqual(parseExcerptArgs('  --upto   7  '), { floor: undefined, uptoSeq: 7, anchor: undefined, keepPrompt: undefined })
+  assert.deepEqual(parseExcerptArgs('--upto 0'), { floor: undefined, uptoSeq: 0, anchor: undefined, keepPrompt: undefined })
   assert.ok('error' in parseExcerptArgs('--upto'))
   assert.ok('error' in parseExcerptArgs('--upto abc'))
   assert.ok('error' in parseExcerptArgs('--upto -1'))
@@ -140,26 +140,49 @@ function system(seq) {
 
 // ── 参数解析：--floor 与 --upto 可组合 ───────────────────────────────
 {
-  assert.deepEqual(parseExcerptArgs('--floor prompt'), { floor: { keepPrompt: true, at: undefined }, uptoSeq: undefined })
-  assert.deepEqual(parseExcerptArgs('--floor at:12'), { floor: { keepPrompt: true, at: 12 }, uptoSeq: undefined })
+  const base = { floor: undefined, anchor: undefined, keepPrompt: undefined }
+  assert.deepEqual(parseExcerptArgs('--floor prompt'), { ...base, floor: { keepPrompt: true, at: undefined }, uptoSeq: undefined })
+  assert.deepEqual(parseExcerptArgs('--floor at:12'), { ...base, floor: { keepPrompt: true, at: 12 }, uptoSeq: undefined })
   assert.deepEqual(
     parseExcerptArgs('--floor system --upto 9'),
-    { floor: { keepPrompt: false, at: undefined }, uptoSeq: 9 },
+    { ...base, floor: { keepPrompt: false, at: undefined }, uptoSeq: 9 },
   )
   // 顺序无关，取值不会被二次解析
   assert.deepEqual(
     parseExcerptArgs('--upto 9 --floor prompt'),
-    { floor: { keepPrompt: true, at: undefined }, uptoSeq: 9 },
+    { ...base, floor: { keepPrompt: true, at: undefined }, uptoSeq: 9 },
   )
   // 等号写法同样支持
-  assert.deepEqual(parseExcerptArgs('--floor=prompt'), { floor: { keepPrompt: true, at: undefined }, uptoSeq: undefined })
-  assert.deepEqual(parseExcerptArgs('--upto=4'), { floor: undefined, uptoSeq: 4 })
+  assert.deepEqual(parseExcerptArgs('--floor=prompt'), { ...base, floor: { keepPrompt: true, at: undefined }, uptoSeq: undefined })
+  assert.deepEqual(parseExcerptArgs('--upto=4'), { ...base, uptoSeq: 4 })
   // 位置参数等价于 --upto
-  assert.deepEqual(parseExcerptArgs('12'), { floor: undefined, uptoSeq: 12 })
+  assert.deepEqual(parseExcerptArgs('12'), { ...base, uptoSeq: 12 })
 
   assert.ok('error' in parseExcerptArgs('--floor bogus'))
   assert.ok('error' in parseExcerptArgs('--floor'))
   assert.ok('error' in parseExcerptArgs('--floor prompt --upto'))
+}
+
+// ── 参数解析：新语法 --anchor / --keep-prompt ────────────────────────
+{
+  const base = { floor: undefined, uptoSeq: undefined }
+  assert.deepEqual(parseExcerptArgs('--anchor 42'), { ...base, anchor: 42, keepPrompt: undefined })
+  assert.deepEqual(parseExcerptArgs('--anchor none'), { ...base, anchor: null, keepPrompt: undefined })
+  assert.deepEqual(parseExcerptArgs('--anchor=7'), { ...base, anchor: 7, keepPrompt: undefined })
+  assert.deepEqual(parseExcerptArgs('--keep-prompt on'), { ...base, anchor: undefined, keepPrompt: true })
+  assert.deepEqual(parseExcerptArgs('--keep-prompt off'), { ...base, anchor: undefined, keepPrompt: false })
+  assert.deepEqual(
+    parseExcerptArgs('--anchor 42 --keep-prompt off'),
+    { ...base, anchor: 42, keepPrompt: false },
+  )
+  assert.deepEqual(
+    parseExcerptArgs('--anchor 42 --upto 50'),
+    { ...base, anchor: 42, keepPrompt: undefined, uptoSeq: 50 },
+  )
+  assert.ok('error' in parseExcerptArgs('--anchor'))
+  assert.ok('error' in parseExcerptArgs('--anchor abc'))
+  assert.ok('error' in parseExcerptArgs('--keep-prompt'))
+  assert.ok('error' in parseExcerptArgs('--keep-prompt maybe'))
 }
 
 // ── 自定义起点：floorIndex 之后才是可截断区间 ───────────────────────

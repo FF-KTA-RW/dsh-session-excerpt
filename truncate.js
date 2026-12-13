@@ -43,7 +43,7 @@ export function buildTruncateText(count, tokens) {
  * @throws 任一写入失败时抛出；锁一定会被 end 事件释放
  */
 export function truncateSession(input) {
-  const { session, range, shadowedTokenCount, sourceCommandId } = input
+  const { session, range, shadowedTokenCount, sourceCommandId, trailingInstruction } = input
   const compactionId = randomUUID()
   const text = buildTruncateText(range.shadowedSeqs.length, shadowedTokenCount)
   const lifecycle = {
@@ -80,6 +80,25 @@ export function truncateSession(input) {
       sourceEventSeqs: [startEvent.seq, summaryEvent.seq, ...range.shadowedSeqs],
     })
 
+    // 锚点之后的指令更新：截断会把它们一并移出上下文，但内容不能丢。
+    // 追加在检查点之后（都落在被替换的区域内），保留段字节不变，前缀缓存不受影响。
+    // `changes` 必须带最新 digest，否则 `dsh-agent-instructions` 会认为可见状态过期，
+    // 下一轮再注入一份全文，前面的努力白费。
+    let instructionSeq
+    if (trailingInstruction !== undefined) {
+      const appended = session.append('user/message', {
+        id: randomUUID(),
+        role: 'user',
+        content: [{ type: 'text', text: trailingInstruction.text }],
+        source: {
+          kind: 'agent-instructions',
+          form: 'instructions',
+          changes: trailingInstruction.changes,
+        },
+      }, { surfaceOp: 'append' })
+      instructionSeq = appended.seq
+    }
+
     const endEvent = session.append('compaction/end', lifecycle)
     closed = true
     return {
@@ -87,6 +106,7 @@ export function truncateSession(input) {
       startSeq: startEvent.seq,
       summarySeq: summaryEvent.seq,
       checkpointSeq: checkpointEvent.seq,
+      instructionSeq,
       endSeq: endEvent.seq,
       shadowedSeqs: [...range.shadowedSeqs],
       shadowedTokenCount,

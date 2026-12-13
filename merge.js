@@ -161,3 +161,72 @@ export function mergeInstructionMessages(entries) {
     changes: [...changesByPath.values()],
   }
 }
+
+/** 段内的说明行：它们是消息类型带来的，不属于文件内容。 */
+const INTRO_PATTERNS = [
+  /^This file changed after it was loaded/u,
+  /^These instructions apply to work under/u,
+  /^The previously loaded instructions from this file no longer apply/u,
+]
+
+/**
+ * 取一个文件段的**内容正文**（去掉标题行与说明行）。
+ *
+ * 差异比较必须只看内容：同一条文件在基线与更新消息里的标题和说明句不同，
+ * 把它们算进差异会让每一行都“变了”。
+ * @param {{ kind: string, path: string, lines: string[] }} section 文件段
+ * @returns {string} 内容正文
+ */
+export function sectionContent(section) {
+  const lines = Array.isArray(section?.lines) ? [...section.lines] : []
+  // 去掉标题行
+  if (lines.length > 0 && /^(Instructions from|Additional instructions from|Updated instructions from|Instructions removed):/u.test(lines[0].trim())) {
+    lines.shift()
+  }
+  // 去掉前导空行
+  while (lines.length > 0 && lines[0].trim() === '') lines.shift()
+  // 去掉说明句与它后面的空行
+  if (lines.length > 0 && INTRO_PATTERNS.some(pattern => pattern.test(lines[0].trim()))) {
+    lines.shift()
+    while (lines.length > 0 && lines[0].trim() === '') lines.shift()
+  }
+  // 去掉尾部空行
+  while (lines.length > 0 && lines.at(-1).trim() === '') lines.pop()
+  return lines.join('\n')
+}
+
+/**
+ * 汇总每条指令消息里各文件的内容，得出「基线版本」与「最新版本」。
+ *
+ * 基线 = 该文件第一次出现时的内容；最新 = 最后一次出现时的内容。
+ * 供锚点之后的差异追加使用。
+ * @param {ReadonlyArray<{ message: { content?: any[], source?: any } }>} entries 按 surface 顺序的指令消息
+ * @returns {Array<{ path: string, baseline: string, latest: string, changes: any[] }> | null}
+ */
+export function instructionDeltas(entries) {
+  if (!Array.isArray(entries) || entries.length === 0) return null
+  const order = []
+  const state = new Map()
+  for (const entry of entries) {
+    const text = messageText(entry?.message)
+    const parsed = parseInstructionMessage(text)
+    if (parsed === null) return null
+    const changes = Array.isArray(entry?.message?.source?.changes) ? entry.message.source.changes : []
+    for (const section of parsed.sections) {
+      if (section.kind === 'removed') continue
+      const content = sectionContent(section)
+      const existing = state.get(section.path)
+      if (existing === undefined) {
+        order.push(section.path)
+        state.set(section.path, { path: section.path, baseline: content, latest: content, changes: [] })
+      } else {
+        existing.latest = content
+      }
+    }
+    for (const change of changes) {
+      const current = typeof change?.path === 'string' ? state.get(change.path) : undefined
+      if (current !== undefined && change.action !== 'remove') current.changes.push(change)
+    }
+  }
+  return order.map(path => state.get(path))
+}
