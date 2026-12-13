@@ -104,7 +104,8 @@ const source = readFileSync(join(root, 'client.js'), 'utf8')
     source.includes("'conversation.session.header.utilities'"),
     '开关与跳转放在会话页顶部，而不是每轮对话后面',
   )
-  assert.ok(source.includes('/excerpt --keep-prompt ${'), '开关必须走宿主命令')
+  assert.ok(source.includes('--keep-prompt ${keep ?'), '开关必须走宿主命令')
+  assert.ok(source.includes('/excerpt ${args}'), '命令执行器负责拼出 /excerpt 前缀')
   assert.ok(source.includes('跳转至截断上限'), '必须提供跳转入口')
   assert.ok(source.includes('scrollIntoView'), '跳转要真的滚动')
   assert.ok(source.includes('第 ${floor.turn} 轮'), '悬停要能显示轮次')
@@ -114,6 +115,13 @@ const source = readFileSync(join(root, 'client.js'), 'utf8')
   assert.ok(source.includes('localStorage'), '客户端镜像要能跨刷新保留')
   assert.ok(source.includes("role: 'alert'"), '设置失败必须可见')
 
+  // 组件定义在 apply 之外，作用域里没有 ctx；必须经注入拿执行器。
+  // 真实故障：顶部开关点击报 "ctx is not defined"。
+  {
+    const beforeApply = source.slice(0, source.indexOf('function apply(ctx)'))
+    assert.equal(beforeApply.includes('ctx.'), false, '组件作用域不得直接引用 ctx，命令执行器要通过 inject 注入')
+    assert.ok(source.includes("inject: () => ({ runCommand })"), '顶部控件必须注入 runCommand')
+  }
   // 旧的三档菜单应当已经退场
   assert.equal(source.includes('FLOOR_OPTIONS'), false, '三档菜单已被开关 + 锚点取代')
 }

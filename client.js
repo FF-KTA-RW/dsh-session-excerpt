@@ -265,6 +265,7 @@ window.__ModuleLoader__.load({
      * @param {object} props 槽位 props
      */
     function HeaderControls(props) {
+      const { runCommand } = props
       const sessionId = props.sessionId ?? props.session?.id ?? props.id
       const floor = useFloor(sessionId)
       const [busy, setBusy] = React.useState(false)
@@ -278,13 +279,8 @@ window.__ModuleLoader__.load({
         setBusy(true)
         setError(undefined)
         Promise.resolve()
-          .then(() => ctx.remote.commands.execute(sessionId, `/excerpt --keep-prompt ${keep ? 'off' : 'on'}`, []))
-          .then((result) => {
-            if (result !== undefined && result !== null && result.ok === false) {
-              throw new Error(result.error?.message ?? '设置失败')
-            }
-            setFloor(sessionId, { ...getFloor(sessionId), keepPrompt: !keep })
-          })
+          .then(() => runCommand(sessionId, `--keep-prompt ${keep ? 'off' : 'on'}`))
+          .then(() => { setFloor(sessionId, { ...getFloor(sessionId), keepPrompt: !keep }) })
           .catch((cause) => { setError(cause instanceof Error ? cause.message : String(cause)) })
           .finally(() => { setBusy(false) })
       }
@@ -314,7 +310,7 @@ window.__ModuleLoader__.load({
           disabled: busy,
           'aria-pressed': keep ? 'true' : 'false',
           onClick: toggleKeep,
-        }, keep ? '⌁ 用户提示词：保留' : '⌁ 用户提示词：不保留'),
+        }, keep ? '用户提示词：保留' : '用户提示词：不保留'),
         E('button', {
           type: 'button',
           className: 'dsh-floor-jump',
@@ -384,7 +380,7 @@ window.__ModuleLoader__.load({
           'data-dsh-truncate': 'floor',
           disabled: busy,
           onClick: toggle,
-        }, isAnchor ? '⌗ 已设为截断上限' : '⌗ 设为截断上限'),
+        }, isAnchor ? '⇧ 已设为截断上限' : '⇧ 设为截断上限'),
         error === undefined
           ? null
           : E('span', { className: 'dsh-floor-error', role: 'alert' }, String(error)))
@@ -489,7 +485,7 @@ window.__ModuleLoader__.load({
        * @param {string} args 命令参数（形如 `--anchor 42` 或 `--anchor none`）
        * @returns {Promise<unknown>}
        */
-      const runFloor = async (sessionId, args) => {
+      const runCommand = async (sessionId, args) => {
         const result = await ctx.remote.commands.execute(sessionId, `/excerpt ${args}`, [])
         if (result !== undefined && result !== null && result.ok === false) {
           const code = result.error?.code ?? 'unknown'
@@ -498,6 +494,8 @@ window.__ModuleLoader__.load({
         }
         return result
       }
+
+      const runFloor = (sessionId, args) => runCommand(sessionId, args)
 
       ctx.effect(() => slots.inject('conversation.chat.assistant-actions', () => slots.register({
         name: 'conversation.chat.assistant-actions',
@@ -510,6 +508,7 @@ window.__ModuleLoader__.load({
         name: 'conversation.session.header.utilities',
         id: `${NS}.header`,
         order: 60,
+        inject: () => ({ runCommand }),
       }, HeaderControls)), `${NS}: header controls`)
 
       ctx.effect(() => slots.inject('conversation.chat.turnTail', () => slots.register({
