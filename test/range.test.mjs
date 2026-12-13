@@ -137,4 +137,30 @@ function system(seq) {
   assert.deepEqual(parseExcerptArgs(undefined), { uptoSeq: undefined }, '非字符串输入按无参数处理，即截断全部')
 }
 
+// ── 自定义起点：floorIndex 之后才是可截断区间 ───────────────────────
+{
+  const nodes = [100, 101, 102, 103, 104]
+  const eventAt = seq => ({
+    type: seq === 100 ? 'system/message' : (seq === 104 ? 'assistant/message' : 'user/message'),
+    data: { source: { kind: seq === 102 ? 'agent-instructions' : 'user' }, content: [] },
+  })
+
+  // floorIndex = 2 → 从下标 3 开始
+  const withFloor = selectTruncateRange({ nodes, eventAt, floorIndex: 2 })
+  assert.equal(withFloor.startIdx, 3)
+  assert.equal(withFloor.endIdx, 4)
+  assert.deepEqual(withFloor.shadowedSeqs, [103, 104])
+
+  // 不传 floorIndex 保持旧行为：跳过 system，从下标 1 开始
+  const legacy = selectTruncateRange({ nodes, eventAt })
+  assert.equal(legacy.startIdx, 1)
+
+  // floorIndex 落在末尾之后 → 没有可截断内容
+  assert.equal(selectTruncateRange({ nodes, eventAt, floorIndex: 4 }), null)
+
+  // floorIndex 越界 → 返回 null，不静默改区间
+  assert.equal(selectTruncateRange({ nodes, eventAt, floorIndex: -1 }), null)
+  assert.equal(selectTruncateRange({ nodes, eventAt, floorIndex: 9 }), null)
+}
+
 console.log('range.test.mjs: OK')

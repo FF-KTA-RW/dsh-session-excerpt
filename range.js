@@ -47,25 +47,34 @@ export function computeCutBalance(nodes, eventAt) {
  * 选出要截断的 surface 区间。
  *
  * 规则：
- * - 起点永远是 surface 上第一个非 `system/message` 节点，system prompt 永不被覆盖
+ * - 起点：给了 `floorIndex` 就从它的下一个节点开始（上限之前的节点永不被覆盖）；
+ *   没给则跳过开头的 `system/message`，与旧行为一致
  * - 终点由 `uptoSeq` 决定；省略时取 surface 尾节点（即「截断全部」）
  * - 终点若不在平衡切点上，向前回退到最近的平衡切点
  * - 起点若不在平衡切点上，向后推进到最近的平衡切点
  * - 回退/推进后若区间为空或端点仍不平衡，返回 null（宁可不截，也不截坏）
- * @param {{ nodes: readonly number[], eventAt: (seq: number) => ({ type?: string, data?: any } | undefined), uptoSeq?: number }} input
+ * @param {{ nodes: readonly number[], eventAt: (seq: number) => ({ type?: string, data?: any } | undefined), uptoSeq?: number, floorIndex?: number }} input
  * @returns {{ start: number, end: number, startIdx: number, endIdx: number, shadowedSeqs: number[] } | null}
  */
 export function selectTruncateRange(input) {
-  const { nodes, eventAt, uptoSeq } = input
+  const { nodes, eventAt, uptoSeq, floorIndex } = input
   if (!Array.isArray(nodes) || nodes.length === 0) return null
 
   const cuts = computeCutBalance(nodes, eventAt)
 
-  let startIdx = 0
-  while (startIdx < nodes.length) {
-    const event = eventAt(nodes[startIdx])
-    if (event === undefined || event.type !== SYSTEM_TYPE) break
-    startIdx += 1
+  let startIdx
+  if (floorIndex === undefined) {
+    // 旧行为：跳过开头的系统提示词，它们永远不进截断区间。
+    startIdx = 0
+    while (startIdx < nodes.length) {
+      const event = eventAt(nodes[startIdx])
+      if (event === undefined || event.type !== SYSTEM_TYPE) break
+      startIdx += 1
+    }
+  } else {
+    // 上限之前的节点是「保留下来的头部」，截断从它之后开始。
+    if (!Number.isSafeInteger(floorIndex) || floorIndex < 0) return null
+    startIdx = floorIndex + 1
   }
   if (startIdx >= nodes.length) return null
 
