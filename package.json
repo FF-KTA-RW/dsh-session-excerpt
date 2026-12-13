@@ -73,6 +73,6 @@
     }
   },
   "scripts": {
-    "test": "node --check index.js && node --check range.js && node --check truncate.js && node --check recall.js && node --check marker.js && node --check client.js && node test/marker.test.mjs && node test/range.test.mjs && node test/truncate.test.mjs && node test/recall.test.mjs && node test/host.test.mjs && node test/client-static.test.mjs"
+    "test": "node --check index.js && node --check range.js && node --check truncate.js && node --check recall.js && node --check marker.js && node --check client.js && node --check floor.js && node --check merge.js && node test/marker.test.mjs && node test/floor.test.mjs && node test/merge.test.mjs && node test/range.test.mjs && node test/truncate.test.mjs && node test/recall.test.mjs && node test/host.test.mjs && node test/client-static.test.mjs"
   }
 }
