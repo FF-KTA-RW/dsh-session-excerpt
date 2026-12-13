@@ -359,7 +359,10 @@ function seededSession() {
     )
   }
 
-  // 2. 上限为用户提示词：先写合并后的基线，再按它之后的区间截断
+  // 2. 无锚点 + 开关开：从系统提示词之后截断，指令作为一条最新消息接在检查点之后
+  //
+  // 不能把起点停在指令位置：指令注入在回合 pre-step，首条用户消息已经写入日志，
+  // 指令节点排在它之后，停在指令处会把首条消息一起留下。
   {
     const { ctx, commands } = fakeCtx()
     apply(ctx, {})
@@ -372,21 +375,28 @@ function seededSession() {
     assert.equal(result.kind, 'success', `期望成功，实际：${result.text}`)
     assert.ok(result.text.includes('已合并'), `结果应说明合并，实际：${result.text}`)
 
-    const replacement = session.log.find(event => event.type === 'user/message'
-      && event.surfaceOp?.op === 'replace'
-      && event.surfaceOp.startSeq === 1)
-    assert.notEqual(replacement, undefined, '必须把合并结果写回基线节点')
-    const mergedText = String(replacement.data.content?.[0]?.text ?? '')
-    assert.ok(mergedText.includes('goal: ship faster'), '合并结果必须含最新内容')
-    assert.equal(mergedText.includes('goal: ship\n'), false, '合并结果不得留下旧内容')
+    const checkpoint = session.log.find(event => event.type === 'user/message'
+      && event.data?.source?.kind === 'compact-checkpoint')
+    assert.notEqual(checkpoint, undefined, '必须写入检查点')
+    assert.equal(checkpoint.surfaceOp.startSeq, 1, '截断必须从系统提示词之后开始，才能清掉首条用户消息')
+
+    // 取最后一条：基线本身也是 append 进来的指令消息。
+    const carried = session.log.filter(event => event.type === 'user/message'
+      && event.data?.source?.kind === 'agent-instructions'
+      && event.surfaceOp === 'append').at(-1)
+    assert.notEqual(carried, undefined, '指令必须作为一条消息重新接上')
+    const carriedText = String(carried.data.content?.[0]?.text ?? '')
+    assert.ok(carriedText.includes('goal: ship faster'), '携带的必须是最新内容')
+    assert.equal(carriedText.includes('goal: ship\n'), false, '不得留下旧内容')
+    assert.equal(carried.data.source.changes[0].digest, 'd2', '必须带最新 digest，否则宿主会再注入一份')
 
     assert.ok(
       session.log.some(event => event.type === 'compaction/start'),
-      '合并之后仍要执行截断',
+      '携带指令之后仍要执行截断',
     )
   }
 
-  // 3. 合并失败 → fail-open：不写替换，并把上限抬到最新注入之后
+  // 3. 合并失败 → 退回「原样携带最新那份」，不写回头部
   {
     const { ctx, commands } = fakeCtx()
     apply(ctx, {})
@@ -395,15 +405,52 @@ function seededSession() {
     await commands[0].handler({ agent: { session }, rawInput: '--floor prompt', commandId: 'c3' })
     const result = await commands[0].handler({ agent: { session }, rawInput: '', commandId: 'c3b' })
     assert.equal(result.kind, 'success', `期望成功，实际：${result.text}`)
-    assert.ok(result.text.includes('未能合并'), `结果必须说明未合并，实际：${result.text}`)
     assert.equal(
       session.log.some(event => event.type === 'user/message'
         && event.surfaceOp?.op === 'replace'
-        && event.surfaceOp.startSeq === 1),
+        && event.surfaceOp.startSeq === 1
+        && event.data?.source?.kind !== 'compact-checkpoint'),
       false,
-      'fail-open 时不得写合并结果',
+      '不再写回头部：头部已在截断区间内',
     )
     assert.ok(session.log.some(event => event.type === 'compaction/start'))
+  }
+
+  // 3b. 首条用户消息排在指令之前（真实顺序）：截断必须连它一起清掉
+  //
+  // 实测会话 5d36290b：seq 10 是首条用户消息，seq 11 才是 AGENTS.md 注入。
+  // 起点若停在指令位置，首条消息就会被留下。
+  {
+    const { ctx, commands } = fakeCtx()
+    apply(ctx, {})
+    const session = fakeAgentSession([
+      { type: 'system/message', surfaceOp: 'append', data: { message: { role: 'system', content: [] } } },
+      { type: 'user/message', surfaceOp: 'append', data: { role: 'user', content: [{ type: 'text', text: '第一句话' }] } },
+      {
+        type: 'user/message',
+        surfaceOp: 'append',
+        data: {
+          role: 'user',
+          content: [{ type: 'text', text: updateText }],
+          source: {
+            kind: 'agent-instructions',
+            form: 'instructions',
+            changes: [{ action: 'set', scope: 'workspace', path: 'AGENTS.md', digest: 'd1' }],
+          },
+        },
+      },
+      { type: 'turn/start', data: { turn: 1 } },
+      { type: 'assistant/message', surfaceOp: 'append', data: { message: { role: 'assistant', content: [] } } },
+      { type: 'turn/end', data: { turn: 1 } },
+    ])
+
+    const result = await commands[0].handler({ agent: { session }, rawInput: '', commandId: 'c3c' })
+    assert.equal(result.kind, 'success', `期望成功，实际：${result.text}`)
+
+    const checkpoint = session.log.find(event => event.type === 'user/message'
+      && event.data?.source?.kind === 'compact-checkpoint')
+    assert.notEqual(checkpoint, undefined, '必须写入检查点')
+    assert.equal(checkpoint.surfaceOp.startSeq, 1, '首条用户消息必须被截掉，而不是留在指令之前')
   }
 
   // 4. 多个 system 节点（in-history 路由）→ 拒绝，不猜

@@ -293,37 +293,37 @@ async function runExcerpt(ctx, invocation) {
   let trailingInstruction
   let floorIndex = resolved.index
 
-  if (floor.at === undefined && floor.keepPrompt !== false && resolved.span !== undefined) {
-    // 无锚点：保留段只有「系统提示词 + 指令」，改写头部几乎不吃缓存，
-    // 换来的是上下文里只剩一份最新指令。
-    const { first, last } = resolved.span
-    const entries = []
-    for (let i = first; i <= last; i += 1) {
-      const seq = nodes[i]
-      const event = eventAt(seq)
-      if (!isInstructionNode(event)) continue
-      entries.push({ seq, message: event?.data })
-    }
-    const merged = mergeInstructionMessages(entries)
-    if (merged === null) {
-      // fail-open：不合并，把上限抬到最新一条注入之后，避免把最新规则截掉。
-      floorIndex = last
-      mergeNote = '（工作区指令未能合并，已保留全部副本）'
-    } else {
-      const baselineSeq = nodes[first]
-      const baseline = eventAt(baselineSeq)?.data ?? {}
-      try {
-        rewriteSurfaceNode(session, 'user/message', {
-          ...baseline,
-          id: globalThis.crypto?.randomUUID?.() ?? `excerpt-${Date.now()}`,
-          content: [{ type: 'text', text: merged.text }],
-          source: { ...baseline.source, changes: merged.changes },
-        }, baselineSeq)
-        floorIndex = first
-        mergeNote = `（已合并 ${entries.length} 份工作区指令）`
-      } catch (error) {
-        floorIndex = last
-        mergeNote = `（工作区指令合并写入失败，已保留全部副本：${describeError(error)}）`
+  if (floor.at === undefined && floor.keepPrompt !== false) {
+    // 无锚点：只留系统提示词，用户提示词作为**一条最新的**消息接在检查点之后。
+    //
+    // 起点不能停在指令位置：指令注入发生在回合的 pre-step，首条用户消息已经写入日志，
+    // 所以指令节点排在它之后。停在指令处会把首条用户消息一起留下（实测会话 5d36290b：
+    // 截断区间是 12..68，seq 10 的首条消息被保留）。
+    floorIndex = systemIndexOf(nodes, eventAt)
+    const span = findInstructionSpan(nodes, eventAt)
+    if (span !== null) {
+      const entries = []
+      for (let i = span.first; i <= span.last; i += 1) {
+        const seq = nodes[i]
+        const event = eventAt(seq)
+        if (!isInstructionNode(event)) continue
+        entries.push({ seq, message: event?.data })
+      }
+      const merged = mergeInstructionMessages(entries)
+      const latest = entries.at(-1)
+      const carried = merged !== null
+        ? { text: merged.text, changes: merged.changes }
+        : {
+            text: contentText(latest?.message),
+            changes: Array.isArray(latest?.message?.source?.changes) ? latest.message.source.changes : [],
+          }
+      if (carried.text !== '' && carried.changes.length > 0) {
+        trailingInstruction = carried
+        mergeNote = merged !== null
+          ? `（已合并 ${entries.length} 份工作区指令）`
+          : '（保留了最新的工作区指令）'
+      } else {
+        mergeNote = '（工作区指令未能保留，本轮上下文不含用户提示词）'
       }
     }
   } else if (floor.at !== undefined && floor.keepPrompt !== false) {
@@ -400,6 +400,30 @@ async function runExcerpt(ctx, invocation) {
   } catch (error) {
     return { kind: 'error', text: `截断失败：${describeError(error)}` }
   }
+}
+
+/**
+ * 取系统提示词在 surface 上的下标。
+ * @param {readonly number[]} nodes surface 节点 seq
+ * @param {(seq: number) => ({ type?: string } | undefined)} eventAt 按 seq 读事件
+ * @returns {number} 下标；找不到时为 0
+ */
+function systemIndexOf(nodes, eventAt) {
+  for (let i = 0; i < nodes.length; i += 1) {
+    if (eventAt(nodes[i])?.type === 'system/message') return i
+  }
+  return 0
+}
+
+/**
+ * 取消息的纯文本。
+ * @param {any} message 消息
+ * @returns {string} 文本
+ */
+function contentText(message) {
+  const content = message?.content
+  if (!Array.isArray(content)) return ''
+  return content.filter(part => part?.type === 'text' && typeof part.text === 'string').map(part => part.text).join('')
 }
 
 /**
