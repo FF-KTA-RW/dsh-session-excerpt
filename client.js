@@ -380,7 +380,7 @@ window.__ModuleLoader__.load({
           'data-dsh-truncate': 'floor',
           disabled: busy,
           onClick: toggle,
-        }, isAnchor ? '⇧ 已设为截断上限' : '⇧ 设为截断上限'),
+        }, isAnchor ? '⌅ 已设为截断上限' : '⌅ 设为截断上限'),
         error === undefined
           ? null
           : E('span', { className: 'dsh-floor-error', role: 'alert' }, String(error)))

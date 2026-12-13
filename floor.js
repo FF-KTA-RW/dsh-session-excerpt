@@ -113,7 +113,12 @@ export function writeFloorRecord(session, floor, api) {
   if (api === undefined || api === null || typeof api.appendPluginRecord !== 'function') {
     throw new Error('截断上限无法持久化：宿主未提供 appendPluginRecord（@deepseek-ai/dsh-session 不可用）。')
   }
-  return api.appendPluginRecord(session, FLOOR_RECORD_TYPE, floor)
+  // 只写有值字段：`undefined` 不是 JSON 可表达的值，宿主会以
+  // `carries non-JSON-serializable data` 拒绝整条记录。
+  const payload = { keepPrompt: floor?.keepPrompt !== false }
+  if (typeof floor?.at === 'number') payload.at = floor.at
+  if (typeof floor?.turn === 'number') payload.turn = floor.turn
+  return api.appendPluginRecord(session, FLOOR_RECORD_TYPE, payload)
 }
 
 /** 系统提示词的 surface 节点类型。 */

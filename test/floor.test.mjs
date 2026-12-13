@@ -73,14 +73,27 @@ import {
   const calls = []
   const api = { appendPluginRecord: (session, type, data) => { calls.push({ session, type, data }); return 11 } }
   const session = { id: 's1' }
-  const seq = writeFloorRecord(session, { kind: 'prompt' }, api)
+  const seq = writeFloorRecord(session, { keepPrompt: true, at: undefined }, api)
   assert.equal(seq, 11)
   assert.equal(calls.length, 1)
   assert.equal(calls[0].type, FLOOR_RECORD_TYPE)
-  assert.deepEqual(calls[0].data, { kind: 'prompt' })
+  assert.deepEqual(calls[0].data, { keepPrompt: true })
 
+  // 真实故障：记录里带 undefined，宿主以 non-JSON-serializable 拒绝整条写入。
+  {
+    const captured = []
+    const recording = { appendPluginRecord: (_session, _type, data) => { captured.push(data); return 1 } }
+    writeFloorRecord(session, { keepPrompt: true, at: 12, turn: undefined }, recording)
+    writeFloorRecord(session, { keepPrompt: false, at: undefined, turn: undefined }, recording)
+    assert.deepEqual(captured[0], { keepPrompt: true, at: 12 }, '不得写入 undefined 字段')
+    assert.deepEqual(captured[1], { keepPrompt: false })
+    for (const payload of captured) {
+      assert.equal(JSON.stringify(payload).includes('undefined'), false, '载荷必须可被 JSON 无损表达')
+      assert.equal(Object.values(payload).some(value => value === undefined), false)
+    }
+  }
   assert.throws(
-    () => writeFloorRecord(session, { kind: 'system' }, undefined),
+    () => writeFloorRecord(session, { keepPrompt: false }, undefined),
     /无法持久化/,
     '缺少宿主 API 时必须显式报错，不能静默成功',
   )
