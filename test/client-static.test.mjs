@@ -16,6 +16,9 @@ const here = dirname(fileURLToPath(import.meta.url))
 const root = join(here, '..')
 const source = readFileSync(join(root, 'client.js'), 'utf8')
 
+// 注释里写命令用法是正常的，前缀检查只看代码行。
+const codeOnly = source.split(/\r?\n/u).filter(line => !/^\s*(\*|\/\/|\/\*)/u.test(line)).join('\n')
+
 // ── 模块形态 ─────────────────────────────────────────────────────────
 {
   assert.ok(
@@ -62,9 +65,12 @@ const source = readFileSync(join(root, 'client.js'), 'utf8')
 // ── 截断语义：命令名与参数格式 ───────────────────────────────────────
 {
   assert.ok(
-    source.includes('/excerpt --upto ${seq}'),
+    source.includes('`--upto ${seq}`'),
     '按钮必须把 seq 编码成 --upto 参数传给宿主命令',
   )
+  // 只看代码行：注释里写用法是正常的，不能算重复前缀。
+
+  assert.equal(codeOnly.includes('/excerpt --upto'), false, '参数里不得重复命令前缀')
 }
 
 // ── 两个槽位都注册 ───────────────────────────────────────────────────
@@ -94,7 +100,7 @@ const source = readFileSync(join(root, 'client.js'), 'utf8')
   assert.ok(source.includes('已设为截断上限'), '已设置时必须能看出来')
   // 参数里不得再带命令名：runCommand 统一拼前缀，重复会变成 /excerpt /excerpt，
   // 宿主按第一个 token 认命令名，剩下的整串当参数，直接判用法错误（实测三个锚点全部失败）。
-  assert.equal(source.includes('/excerpt --anchor'), false, '参数里不得重复命令前缀')
+  assert.equal(codeOnly.includes('/excerpt --anchor'), false, '参数里不得重复命令前缀')
   assert.ok(
     source.includes('`--anchor ${seq}`'),
     '设置锚点必须走宿主命令，而不是客户端自记状态',
@@ -126,7 +132,14 @@ const source = readFileSync(join(root, 'client.js'), 'utf8')
     assert.ok(source.includes("inject: () => ({ runCommand })"), '顶部控件必须注入 runCommand')
   }
   // 命令「执行成功」但返回 kind=error 时也算失败，否则界面会翻转到未生效的状态。
-  assert.ok(source.includes("value.kind === 'error'"), '必须识别命令返回值里的错误')
+  assert.ok(source.includes("outcome.kind === 'error'"), '必须识别命令返回值里的错误')
+  // 宿主的命令返回值是 { commandId, result: { kind, text } }，读错一层会同时导致
+  // 「轮次显示成 seq」和「设置失败却翻转按钮」。
+  assert.ok(source.includes('settled?.result'), '必须从 value.result 里取命令结果')
+  assert.ok(source.includes("outcome.kind === 'error'"), '必须识别结果里的错误')
+  // 截断会把它所在回合的尾部换掉，提示要在顶部留一条。
+  assert.ok(source.includes('setNotice'), '截断结果需要可见的提示')
+  assert.ok(source.includes('dsh-floor-notice'), '顶部要渲染提示条')
   // 旧的三档菜单应当已经退场
   assert.equal(source.includes('FLOOR_OPTIONS'), false, '三档菜单已被开关 + 锚点取代')
 }

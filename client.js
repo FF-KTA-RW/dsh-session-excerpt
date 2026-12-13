@@ -62,6 +62,7 @@ window.__ModuleLoader__.load({
 .dsh-floor-item{height:28px;padding:0 10px;border:0;border-radius:6px;background:transparent;color:inherit;font-size:12px;text-align:left;cursor:pointer;white-space:nowrap}
 .dsh-floor-item:hover{background:var(--dsw-alias-bg-secondary,rgba(128,128,128,.12))}
 .dsh-floor-error{color:var(--dsw-alias-danger,#d33);font-size:12px}
+.dsh-floor-notice{font-size:12px;color:var(--dsw-alias-text-secondary,inherit);opacity:.85;white-space:nowrap;max-width:32em;overflow:hidden;text-overflow:ellipsis}
 .dsh-floor-toggle{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 8px;border:1px solid var(--dsw-alias-border-secondary,rgba(128,128,128,.32));border-radius:6px;background:transparent;color:var(--dsw-alias-text-secondary,inherit);font-size:12px;line-height:1;cursor:pointer;white-space:nowrap}
 .dsh-floor-toggle[data-on="true"]{border-color:var(--dsw-alias-brand-primary,#2b6cff);color:var(--dsw-alias-brand-primary,#2b6cff)}
 .dsh-floor-jump{display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 8px;border:1px dashed var(--dsw-alias-border-secondary,rgba(128,128,128,.32));border-radius:6px;background:transparent;color:var(--dsw-alias-text-secondary,inherit);font-size:12px;line-height:1;cursor:pointer;white-space:nowrap}
@@ -163,7 +164,10 @@ window.__ModuleLoader__.load({
         setError(undefined)
         Promise.resolve()
           .then(() => runExcerpt(sessionId, seq))
-          .then(() => { setConfirming(false) })
+          .then((outcome) => {
+            setConfirming(false)
+            setNotice(sessionId, typeof outcome?.text === 'string' ? outcome.text : '已截断')
+          })
           .catch((cause) => { setError(cause instanceof Error ? cause.message : String(cause)) })
           .finally(() => { setBusy(false) })
       }, [busy, runExcerpt, sessionId, seq])
@@ -236,6 +240,35 @@ window.__ModuleLoader__.load({
       return getFloor(sessionId)
     }
 
+    // 截断提示：截断会把它所在回合的尾部一起换掉，徽标随之消失，
+    // 所以结果要在顶部留一条短时提示，否则用户根本不知道刚才发生了什么。
+    const noticeCache = new Map()
+    const noticeListeners = new Set()
+    let noticeTimer
+
+    /** 显示一条短时提示，8 秒后自动消失。 */
+    function setNotice(sessionId, text) {
+      if (typeof sessionId !== 'string' || typeof text !== 'string' || text === '') return
+      noticeCache.set(sessionId, text)
+      for (const listener of noticeListeners) listener()
+      globalThis.clearTimeout(noticeTimer)
+      noticeTimer = globalThis.setTimeout(() => {
+        noticeCache.delete(sessionId)
+        for (const listener of noticeListeners) listener()
+      }, 8000)
+    }
+
+    /** 订阅提示。 */
+    function useNotice(sessionId) {
+      const [, bump] = React.useState(0)
+      React.useEffect(() => {
+        const listener = () => bump(value => value + 1)
+        noticeListeners.add(listener)
+        return () => { noticeListeners.delete(listener) }
+      }, [])
+      return typeof sessionId === 'string' ? noticeCache.get(sessionId) : undefined
+    }
+
     /**
      * 从命令结果里取上限。
      *
@@ -246,7 +279,7 @@ window.__ModuleLoader__.load({
      * @returns {object} 上限镜像
      */
     function floorFromResult(result, fallback) {
-      const text = String(result?.value?.text ?? result?.text ?? '')
+      const text = String(result?.text ?? result?.result?.text ?? '')
       const turn = /第 (\d+) 轮/u.exec(text)
       const at = /at:(\d+)/u.exec(text)
       const keepPrompt = text.includes('off') ? false : true
@@ -268,6 +301,7 @@ window.__ModuleLoader__.load({
       const { runCommand } = props
       const sessionId = props.sessionId ?? props.session?.id ?? props.id
       const floor = useFloor(sessionId)
+      const notice = useNotice(sessionId)
       const [busy, setBusy] = React.useState(false)
       const [error, setError] = React.useState(undefined)
 
@@ -319,6 +353,7 @@ window.__ModuleLoader__.load({
           title: anchored ? `截断上限在${turnLabel}，点击跳转` : '还没有设置截断上限',
           onClick: jump,
         }, '⇥ 跳转至截断上限'),
+        notice === undefined ? null : E('span', { className: 'dsh-floor-notice', role: 'status' }, String(notice)),
         error === undefined
           ? null
           : E('span', { className: 'dsh-floor-error', role: 'alert' }, String(error)))
@@ -460,15 +495,7 @@ window.__ModuleLoader__.load({
        * @param {number} seq 截断到该 surface 节点 seq
        * @returns {Promise<unknown>}
        */
-      const runExcerpt = async (sessionId, seq) => {
-        const result = await ctx.remote.commands.execute(sessionId, `/excerpt --upto ${seq}`, [])
-        if (result !== undefined && result !== null && result.ok === false) {
-          const code = result.error?.code ?? 'unknown'
-          const message = result.error?.message ?? '命令执行失败'
-          throw new Error(`${message}（${code}）`)
-        }
-        return result
-      }
+      const runExcerpt = (sessionId, seq) => runCommand(sessionId, `--upto ${seq}`)
 
       /**
        * 设置截断上限：`/excerpt --floor <取值>`。
@@ -493,12 +520,14 @@ window.__ModuleLoader__.load({
           throw new Error(`${message}（${code}）`)
         }
         // 命令「执行成功」但处理器自己返回了错误（例如持久化被宿主拒绝）时，
-        // ok 仍是 true，错误在返回值里。不识别它就会出现「界面翻转了、日志里却报错」。
-        const value = result?.value ?? result?.result
-        if (value !== undefined && value !== null && value.kind === 'error') {
-          throw new Error(value.text ?? '命令执行失败')
+        // ok 仍是 true，错误在结果里。宿主的返回值是 { commandId, result: { kind, text } }，
+        // 读成 value.kind 会永远取不到——界面翻转、轮次显示成 seq 都是这个原因。
+        const settled = result?.value ?? result
+        const outcome = settled?.result ?? settled
+        if (outcome !== undefined && outcome !== null && outcome.kind === 'error') {
+          throw new Error(outcome.text ?? '命令执行失败')
         }
-        return result
+        return outcome ?? settled
       }
 
       const runFloor = (sessionId, args) => runCommand(sessionId, args)
