@@ -87,4 +87,21 @@ const source = readFileSync(join(root, 'client.js'), 'utf8')
   )
 }
 
+// ── 截断上限按钮与三档取值 ───────────────────────────────────────────
+{
+  assert.ok(source.includes('设为截断上限'), '必须提供上限按钮')
+  assert.ok(
+    source.includes('/excerpt --floor ${value}'),
+    '上限按钮必须通过宿主命令设置，而不是自己记状态',
+  )
+  for (const id of ['system', 'prompt', 'at']) {
+    assert.ok(source.includes(`{ id: '${id}',`), `菜单必须包含 ${id} 档`)
+  }
+  assert.ok(source.includes('`at:${seq}`'), '「从此处」档必须把 seq 编码进 at: 取值')
+  assert.ok(source.includes('runFloor'), '上限按钮必须通过注入拿 runFloor')
+  assert.ok(source.includes('runExcerpt, runFloor'), '两个按钮共用同一次槽位注册')
+  assert.ok(source.includes("role: 'menuitem'"), '菜单项必须具备 menuitem 语义')
+  assert.ok(source.includes('role: \'alert\''), '设置失败必须可见')
+}
+
 console.log('client-static.test.mjs: OK')

@@ -57,6 +57,11 @@ window.__ModuleLoader__.load({
 .dsh-truncate-btn-primary{border-color:transparent;background:var(--dsw-alias-brand-primary,#2b6cff);color:#fff;font-weight:600}
 .dsh-truncate-inline{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:6px 0;padding:8px 10px;border-radius:8px;border:1px solid var(--dsw-alias-border-secondary,rgba(128,128,128,.28));font-size:12px}
 .dsh-truncate-badge{display:inline-flex;align-items:center;gap:6px;margin:4px 0 2px;font-size:12px;opacity:.72}
+.dsh-floor-wrap{position:relative;display:inline-flex;align-items:center;gap:4px}
+.dsh-floor-menu{position:absolute;top:calc(100% + 4px);left:0;z-index:2147483000;display:flex;flex-direction:column;min-width:168px;padding:4px;border-radius:8px;border:1px solid var(--dsw-alias-border-secondary,rgba(128,128,128,.32));background:var(--dsw-alias-bg-primary,#fff);box-shadow:0 8px 24px rgba(0,0,0,.18)}
+.dsh-floor-item{height:28px;padding:0 10px;border:0;border-radius:6px;background:transparent;color:inherit;font-size:12px;text-align:left;cursor:pointer;white-space:nowrap}
+.dsh-floor-item:hover{background:var(--dsw-alias-bg-secondary,rgba(128,128,128,.12))}
+.dsh-floor-error{color:var(--dsw-alias-danger,#d33);font-size:12px}
 `
 
     /**
@@ -177,6 +182,100 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * 三档截断上限的菜单项。
+     *
+     * 取值字符串与宿主命令共用同一套（`system` / `prompt` / `at:<seq>`），
+     * 客户端不解释语义，也不在这里判断哪一档可用——不可用时宿主会明确报错。
+     */
+    const FLOOR_OPTIONS = [
+      { id: 'system', label: '保留系统提示词' },
+      { id: 'prompt', label: '保留到用户提示词' },
+      { id: 'at', label: '从此处开始保留' },
+    ]
+
+    /**
+     * 「设为截断上限」按钮：点开三档菜单，执行 `/excerpt --floor <取值>`。
+     *
+     * 只设置上限，不执行截断——截断仍由旁边的「✂ 截断」按钮触发，
+     * 这样同一套宿主实现既能「先定范围再截」，也能反复按同一条界线截。
+     * @param {object} props 槽位 props
+     */
+    function FloorAction(props) {
+      const { messageId, useChat, runFloor, sessionId } = props
+      const useSnap = typeof useChat === 'function' ? useChat : useNoopSelector
+
+      // 与截断按钮相同的映射：finalNode.seq 才是 durable 的 surface 节点 seq。
+      const seq = useSnap((snapshot) => {
+        if (snapshot === null || snapshot === undefined || messageId === undefined) return undefined
+        for (const node of snapshot.nodes.values()) {
+          if (node?.kind !== 'assistant-step') continue
+          const finalNode = node.data?.finalNode
+          if (finalNode?.messageId === messageId && typeof finalNode.seq === 'number') return finalNode.seq
+        }
+        return undefined
+      })
+
+      const [open, setOpen] = React.useState(false)
+      const [busy, setBusy] = React.useState(false)
+      const [error, setError] = React.useState(undefined)
+
+      const available = typeof sessionId === 'string' && typeof runFloor === 'function'
+
+      const choose = React.useCallback((id) => {
+        if (busy) return
+        if (id === 'at' && typeof seq !== 'number') return
+        setOpen(false)
+        setBusy(true)
+        setError(undefined)
+        const value = id === 'at' ? `at:${seq}` : id
+        Promise.resolve()
+          .then(() => runFloor(sessionId, value))
+          .catch((cause) => { setError(cause instanceof Error ? cause.message : String(cause)) })
+          .finally(() => { setBusy(false) })
+      }, [busy, runFloor, sessionId, seq])
+
+      if (!available) return null
+
+      return E('span', { className: 'dsh-floor-wrap' },
+        E('button', {
+          type: 'button',
+          className: 'dsh-truncate-action',
+          title: '设置截断的保留界线：之后的内容才会被截断',
+          'aria-label': '设为截断上限',
+          'aria-expanded': open ? 'true' : 'false',
+          'data-dsh-truncate': 'floor',
+          disabled: busy,
+          onClick: () => { setOpen(value => !value) },
+        }, '⌗ 设为截断上限'),
+        open
+          ? E('span', { className: 'dsh-floor-menu', role: 'menu' },
+              ...FLOOR_OPTIONS.map(option => E('button', {
+                key: option.id,
+                type: 'button',
+                role: 'menuitem',
+                className: 'dsh-floor-item',
+                disabled: busy || (option.id === 'at' && typeof seq !== 'number'),
+                onClick: () => { choose(option.id) },
+              }, option.label)))
+          : null,
+        error === undefined
+          ? null
+          : E('span', { className: 'dsh-floor-error', role: 'alert' }, String(error)))
+    }
+
+    /**
+     * 回答操作行里的两个按钮：上限在前、截断在后。
+     *
+     * 同一次槽位注册输出两个按钮，避免对同一槽位重复 inject。
+     * @param {object} props 槽位 props
+     */
+    function ExcerptActions(props) {
+      return E(React.Fragment, null,
+        E(FloorAction, props),
+        E(TruncateAction, props))
+    }
+
+    /**
      * 截断徽标：只在发生过截断的那个回合尾部渲染。
      * @param {object} props 槽位 props
      */
@@ -248,12 +347,31 @@ window.__ModuleLoader__.load({
         return result
       }
 
+      /**
+       * 设置截断上限：`/excerpt --floor <取值>`。
+       *
+       * 与截断按钮同样的失败处理——宿主返回 `ok: false` 时抛出，让错误可见，
+       * 而不是静默当作成功。
+       * @param {string} sessionId 会话 id
+       * @param {string} value 上限取值（system / prompt / at:&lt;seq&gt;）
+       * @returns {Promise<unknown>}
+       */
+      const runFloor = async (sessionId, value) => {
+        const result = await ctx.remote.commands.execute(sessionId, `/excerpt --floor ${value}`, [])
+        if (result !== undefined && result !== null && result.ok === false) {
+          const code = result.error?.code ?? 'unknown'
+          const message = result.error?.message ?? '命令执行失败'
+          throw new Error(`${message}（${code}）`)
+        }
+        return result
+      }
+
       ctx.effect(() => slots.inject('conversation.chat.assistant-actions', () => slots.register({
         name: 'conversation.chat.assistant-actions',
         id: `${NS}.action`,
         order: 60,
-        inject: () => ({ runExcerpt }),
-      }, TruncateAction)), `${NS}: assistant action`)
+        inject: () => ({ runExcerpt, runFloor }),
+      }, ExcerptActions)), `${NS}: assistant action`)
 
       ctx.effect(() => slots.inject('conversation.chat.turnTail', () => slots.register({
         name: 'conversation.chat.turnTail',
