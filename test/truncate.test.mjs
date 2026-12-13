@@ -4,6 +4,7 @@ import {
   findOpenTurn,
   isCompactionLocked,
   isTruncateCheckpointEvent,
+  rewriteSurfaceNode,
   truncateSession,
 } from '../truncate.js'
 import { TRUNCATE_SUMMARY_PREFIX } from '../marker.js'
@@ -192,6 +193,19 @@ function rangeInput() {
   assert.equal(isTruncateCheckpointEvent({ ...checkpoint, type: 'assistant/message' }), false)
   assert.equal(isTruncateCheckpointEvent({ ...checkpoint, data: { ...checkpoint.data, source: { kind: 'user' } } }), false)
   assert.equal(isTruncateCheckpointEvent(undefined), false)
+}
+
+// ── 单节点原地替换必须覆盖且只覆盖该节点 ─────────────────────────────
+{
+  const appended = []
+  const session = {
+    append: (type, data, opts) => { appended.push({ type, data, opts }); return { seq: 77 } },
+  }
+  const event = rewriteSurfaceNode(session, 'user/message', { role: 'user', content: [] }, 42)
+  assert.equal(event.seq, 77)
+  assert.equal(appended.length, 1)
+  assert.deepEqual(appended[0].opts.surfaceOp, { op: 'replace', startSeq: 42, endSeq: 42 })
+  assert.equal(appended[0].type, 'user/message')
 }
 
 console.log('truncate.test.mjs: OK')

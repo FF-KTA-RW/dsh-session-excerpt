@@ -5,6 +5,8 @@
  * 把端点退到不会拆散工具调用配对的平衡切点。真正的写入在 truncate.js。
  */
 
+import { parseFloorArg } from './floor.js'
+
 /** 被 system prompt 保护的节点类型：surface 首个该类型节点永远不进截断区间。 */
 const SYSTEM_TYPE = 'system/message'
 
@@ -103,19 +105,55 @@ export function selectTruncateRange(input) {
 }
 
 /** 用法说明文案，命令与工具共用一处。 */
-export const EXCERPT_USAGE = '用法：/excerpt（截断全部）或 /excerpt --upto <seq>（截断到指定位置）'
+export const EXCERPT_USAGE = '用法：/excerpt（按已保存的上限截断全部）、'
+  + '/excerpt --upto <seq>（截断到指定位置）、'
+  + '/excerpt --floor system|prompt|at:<seq>（设置上限）、'
+  + '两者可组合。'
 
 /**
  * 解析 `/excerpt` 的参数。
+ *
+ * 逐 token 顺序消费：带值的参数在消费掉自己的取值后跳过该 token，
+ * 因此不会把同一个取值解析两次，也不会误把取值当成位置参数。
  * @param {unknown} rawInput 命令名之后的原始输入
- * @returns {{ uptoSeq: number | undefined } | { error: string }}
+ * @returns {{ floor?: object, uptoSeq?: number } | { error: string }}
  */
 export function parseExcerptArgs(rawInput) {
   const text = typeof rawInput === 'string' ? rawInput.trim() : ''
-  if (text === '') return { uptoSeq: undefined }
-  const match = /^--upto\s+(\d+)$/u.exec(text)
-  if (match === null) return { error: EXCERPT_USAGE }
-  const uptoSeq = Number(match[1])
-  if (!Number.isSafeInteger(uptoSeq) || uptoSeq < 0) return { error: EXCERPT_USAGE }
-  return { uptoSeq }
+  if (text === '') return { floor: undefined, uptoSeq: undefined }
+
+  const tokens = text.split(/\s+/u)
+  let floor
+  let uptoSeq
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i]
+    const inline = /^--([a-z]+)=(.+)$/u.exec(token)
+    const name = inline === null ? token : `--${inline[1]}`
+    const value = inline === null ? tokens[i + 1] : inline[2]
+
+    if (name === '--floor') {
+      if (value === undefined) return { error: EXCERPT_USAGE }
+      const parsed = parseFloorArg(value)
+      if ('error' in parsed) return { error: parsed.error }
+      floor = parsed.floor
+      if (inline === null) i += 1
+      continue
+    }
+    if (name === '--upto') {
+      if (value === undefined || !/^\d+$/u.test(value)) return { error: EXCERPT_USAGE }
+      const parsed = Number(value)
+      if (!Number.isSafeInteger(parsed)) return { error: EXCERPT_USAGE }
+      uptoSeq = parsed
+      if (inline === null) i += 1
+      continue
+    }
+    if (/^\d+$/u.test(token)) {
+      const parsed = Number(token)
+      if (!Number.isSafeInteger(parsed)) return { error: EXCERPT_USAGE }
+      uptoSeq = parsed
+      continue
+    }
+    return { error: EXCERPT_USAGE }
+  }
+  return { floor, uptoSeq }
 }

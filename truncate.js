@@ -181,3 +181,17 @@ export function isCompactionLocked(session) {
   if (openStart === undefined) return false
   return seedSeq === undefined || seedSeq < openStart
 }
+/**
+ * 用一个新事件原地替换 surface 上的单个节点。
+ *
+ * 只替换单节点的 `replace` 是宿主支持的原子操作；截断流程用它把合并后的
+ * 工作区指令写到基线的位置，而不改变其余节点的顺序。
+ * @param {{ append: Function }} session 会话
+ * @param {string} type 事件类型（surface 事件）
+ * @param {any} data 新事件载荷
+ * @param {number} seq 被替换节点的 seq
+ * @returns {{ seq: number }} 新事件
+ */
+export function rewriteSurfaceNode(session, type, data, seq) {
+  return session.append(type, data, { surfaceOp: { op: 'replace', startSeq: seq, endSeq: seq } })
+}
