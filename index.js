@@ -15,10 +15,20 @@ import {
   selectTruncateRange,
 } from './range.js'
 import {
+  FLOOR_RECORD_TYPE,
+  describeFloor,
+  isInstructionNode,
+  latestFloor,
+  resolveFloorIndex,
+  writeFloorRecord,
+} from './floor.js'
+import { mergeInstructionMessages } from './merge.js'
+import {
   describeError,
   findOpenTurn,
   isCompactionLocked,
   isTruncateCheckpointEvent,
+  rewriteSurfaceNode,
   truncateSession,
 } from './truncate.js'
 import {
@@ -165,6 +175,53 @@ function estimateTokens(ctx, session, shadowedSeqs) {
 }
 
 /**
+ * 宿主记录 API（`@deepseek-ai/dsh-session`）。
+ *
+ * 官方包，但插件必须在纯 Node 下也能加载，因此一律动态 import；测试与嵌入方
+ * 可以通过 {@link configureSessionRecords} 预先注入，正常运行时由 {@link apply} 解析。
+ * @type {{ appendPluginRecord: Function, pluginRecordOf: Function } | undefined}
+ */
+let sessionRecords
+
+/**
+ * 注入宿主记录 API。
+ * @param {{ appendPluginRecord: Function, pluginRecordOf: Function } | undefined} api 宿主 API
+ */
+export function configureSessionRecords(api) {
+  sessionRecords = api
+}
+
+/**
+ * 解析宿主记录 API；不可用时返回 undefined。
+ * @returns {Promise<{ appendPluginRecord: Function, pluginRecordOf: Function } | undefined>}
+ */
+async function loadSessionRecords() {
+  try {
+    const mod = await import('@deepseek-ai/dsh-session')
+    if (typeof mod?.appendPluginRecord !== 'function' || typeof mod?.pluginRecordOf !== 'function') return undefined
+    return { appendPluginRecord: mod.appendPluginRecord, pluginRecordOf: mod.pluginRecordOf }
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * 判断一个事件是否本插件的上限记录。
+ * @param {any} event 会话事件
+ * @returns {{ type: string, data: unknown } | undefined} 记录，非本插件记录时为 undefined
+ */
+function readFloorRecord(event) {
+  if (sessionRecords === undefined) return undefined
+  try {
+    const record = sessionRecords.pluginRecordOf(event)
+    if (record === undefined || record.type !== FLOOR_RECORD_TYPE) return undefined
+    return { type: record.type, data: record.data }
+  } catch {
+    return undefined
+  }
+}
+
+/**
  * 执行一次 `/excerpt`。
  * @param {object} ctx Cordis 上下文
  * @param {{ agent: object, rawInput: string, commandId: string }} invocation 命令调用
@@ -178,6 +235,18 @@ async function runExcerpt(ctx, invocation) {
   const session = agent?.session
   if (session === undefined) return { kind: 'error', text: '找不到当前会话。' }
 
+  // 设置上限只写记录、不碰 surface，因此不受回合进行与压缩锁的限制。
+  if (parsed.floor !== undefined) {
+    try {
+      writeFloorRecord(session, parsed.floor, sessionRecords)
+    } catch (error) {
+      return { kind: 'error', text: describeError(error) }
+    }
+    if (parsed.uptoSeq === undefined) {
+      return { kind: 'success', text: `已设置截断上限：${describeFloor(parsed.floor)}。` }
+    }
+  }
+
   // 截断会改动 surface，必须等回合结束，避免与流式写入竞争。
   if (findOpenTurn(session) !== null) {
     return { kind: 'error', text: '当前回合仍在进行，请等它结束后再截断。' }
@@ -186,12 +255,59 @@ async function runExcerpt(ctx, invocation) {
     return { kind: 'error', text: '已有压缩正在进行，请稍后再试。' }
   }
 
+  const floor = parsed.floor ?? latestFloor(collectEvents(session), readFloorRecord)
+  const resolved = resolveFloorIndex({
+    floor,
+    nodes: session.surface.nodes,
+    eventAt: seq => session.eventAt(seq),
+  })
+  if ('error' in resolved) return { kind: 'error', text: resolved.error }
+
+  /** 合并产生的说明，追加到成功文案里。 */
+  let mergeNote = ''
+  let floorIndex = resolved.index
+
+  if (floor.kind === 'prompt' && resolved.span !== undefined) {
+    const { first, last } = resolved.span
+    // 首尾之间夹着普通对话与工具结果，只有真正的指令消息才能进合并输入。
+    const entries = []
+    for (let i = first; i <= last; i += 1) {
+      const seq = session.surface.nodes[i]
+      const event = session.eventAt(seq)
+      if (!isInstructionNode(event)) continue
+      entries.push({ seq, message: event?.data })
+    }
+    const merged = mergeInstructionMessages(entries)
+    if (merged === null) {
+      // fail-open：不合并，把上限抬到最新一条注入之后，避免把最新规则截掉。
+      floorIndex = last
+      mergeNote = '（工作区指令未能合并，已保留全部副本）'
+    } else {
+      const baselineSeq = session.surface.nodes[first]
+      const baseline = session.eventAt(baselineSeq)?.data ?? {}
+      try {
+        rewriteSurfaceNode(session, 'user/message', {
+          ...baseline,
+          id: globalThis.crypto?.randomUUID?.() ?? `excerpt-${Date.now()}`,
+          content: [{ type: 'text', text: merged.text }],
+          source: { ...baseline.source, changes: merged.changes },
+        }, baselineSeq)
+        floorIndex = first
+        mergeNote = `（已合并 ${entries.length} 份工作区指令）`
+      } catch (error) {
+        floorIndex = last
+        mergeNote = `（工作区指令合并写入失败，已保留全部副本：${describeError(error)}）`
+      }
+    }
+  }
+
   let range
   try {
     range = selectTruncateRange({
       nodes: session.surface.nodes,
       eventAt: seq => session.eventAt(seq),
       uptoSeq: parsed.uptoSeq,
+      floorIndex,
     })
   } catch (error) {
     return { kind: 'error', text: `无法计算截断区间：${describeError(error)}` }
@@ -218,7 +334,7 @@ async function runExcerpt(ctx, invocation) {
     })
     return {
       kind: 'success',
-      text: `已从上下文截断 ${result.shadowedSeqs.length} 条内容（约 ${result.shadowedTokenCount} tokens），`
+      text: `已从上下文截断 ${result.shadowedSeqs.length} 条内容（约 ${result.shadowedTokenCount} tokens）${mergeNote}，`
         + '完整历史仍保留在本地。',
       sourceEventSeq: result.summarySeq,
     }
@@ -270,6 +386,14 @@ function runRecall(session, args, resolved) {
 export function apply(ctx, rawConfig) {
   const resolved = resolveConfig(rawConfig)
   const language = resolveDescriptionLanguage(rawConfig)
+
+  // 宿主记录 API 异步解析一次：解析不到时上限仍读默认值，只有「设置上限」会显式失败。
+  // 测试或嵌入方已通过 configureSessionRecords 注入时不再覆盖。
+  if (sessionRecords === undefined) {
+    void loadSessionRecords().then((api) => {
+      if (api !== undefined && sessionRecords === undefined) sessionRecords = api
+    })
+  }
 
   ctx.commands.register({
     definitionId: 'dsh-session-excerpt/excerpt',

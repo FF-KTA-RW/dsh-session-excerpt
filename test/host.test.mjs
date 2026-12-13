@@ -265,4 +265,149 @@ function seededSession() {
   assert.ok(String(await tools[0].execute({}, {})).includes('找不到发起调用的会话'))
 }
 
+// ── 截断上限：设置、合并、fail-open、in-history 拒绝 ─────────────────
+{
+  const { configureSessionRecords } = await import('../index.js')
+  const { FLOOR_RECORD_TYPE } = await import('../floor.js')
+
+  const OPEN = '<system-reminder>'
+  const CLOSE = '</system-reminder>'
+
+  /** 造一条工作区指令消息（真实形状：data 就是消息本身）。 */
+  const instruction = (path, text, digest, action = 'set') => ({
+    role: 'user',
+    content: [{ type: 'text', text }],
+    source: {
+      kind: 'agent-instructions',
+      form: 'instructions',
+      changes: [{ action, scope: path, path, digest }],
+    },
+  })
+
+  const baselineText = [
+    OPEN,
+    'The following workspace instructions may be relevant to your work.',
+    '',
+    'Instructions from: AGENTS.md',
+    '',
+    'goal: ship',
+    CLOSE,
+  ].join('\n')
+
+  const updateText = [
+    OPEN,
+    'Updated instructions from: AGENTS.md',
+    '',
+    'This file changed after it was loaded. Use the following content instead of the previously loaded instructions from this file.',
+    '',
+    'goal: ship faster',
+    CLOSE,
+  ].join('\n')
+
+  /** 带两份工作区指令（基线 + 更新）且回合已结束的会话。 */
+  const sessionWithInstructions = (update) => fakeAgentSession([
+    { type: 'system/message', surfaceOp: 'append', data: { message: { role: 'system', content: [] } } },
+    { type: 'user/message', surfaceOp: 'append', data: instruction('AGENTS.md', baselineText, 'd1') },
+    { type: 'turn/start', data: { turn: 1 } },
+    { type: 'user/message', surfaceOp: 'append', data: { role: 'user', content: [{ type: 'text', text: '你好' }] } },
+    { type: 'assistant/message', surfaceOp: 'append', data: { message: { role: 'assistant', content: [] } } },
+    { type: 'turn/end', data: { turn: 1 } },
+    { type: 'user/message', surfaceOp: 'append', data: instruction('AGENTS.md', update, 'd2', 'replace') },
+    { type: 'user/message', surfaceOp: 'append', data: { role: 'user', content: [{ type: 'text', text: '继续' }] } },
+  ])
+
+  // 记录必须真的落进会话日志，否则第二次调用读不到刚设的上限
+  configureSessionRecords({
+    appendPluginRecord: (session, type, data) => session.append(type, data).seq,
+    pluginRecordOf: event => (event?.type === FLOOR_RECORD_TYPE
+      ? { type: event.type, data: event.data }
+      : undefined),
+  })
+
+  // 1. 设置上限只写记录，不触发截断
+  {
+    const { ctx, commands } = fakeCtx()
+    apply(ctx, {})
+    const session = seededSession()
+    const before = session.seq
+
+    const result = await commands[0].handler({ agent: { session }, rawInput: '--floor prompt', commandId: 'c1' })
+    assert.equal(result.kind, 'success', `期望成功，实际：${result.text}`)
+    assert.ok(result.text.includes('prompt'), '结果应回报设置的上限')
+    assert.deepEqual(
+      session.log.slice(before).map(event => event.type),
+      [FLOOR_RECORD_TYPE],
+      '设置上限只应写入一条记录',
+    )
+    assert.equal(
+      session.log.some(event => event.type === 'compaction/start'),
+      false,
+      '设置上限不得触发截断',
+    )
+  }
+
+  // 2. 上限为用户提示词：先写合并后的基线，再按它之后的区间截断
+  {
+    const { ctx, commands } = fakeCtx()
+    apply(ctx, {})
+    const session = sessionWithInstructions(updateText)
+
+    const setResult = await commands[0].handler({ agent: { session }, rawInput: '--floor prompt', commandId: 'c2' })
+    assert.equal(setResult.kind, 'success', `设置上限失败：${setResult.text}`)
+
+    const result = await commands[0].handler({ agent: { session }, rawInput: '', commandId: 'c2b' })
+    assert.equal(result.kind, 'success', `期望成功，实际：${result.text}`)
+    assert.ok(result.text.includes('已合并'), `结果应说明合并，实际：${result.text}`)
+
+    const replacement = session.log.find(event => event.type === 'user/message'
+      && event.surfaceOp?.op === 'replace'
+      && event.surfaceOp.startSeq === 1)
+    assert.notEqual(replacement, undefined, '必须把合并结果写回基线节点')
+    const mergedText = String(replacement.data.content?.[0]?.text ?? '')
+    assert.ok(mergedText.includes('goal: ship faster'), '合并结果必须含最新内容')
+    assert.equal(mergedText.includes('goal: ship\n'), false, '合并结果不得留下旧内容')
+
+    assert.ok(
+      session.log.some(event => event.type === 'compaction/start'),
+      '合并之后仍要执行截断',
+    )
+  }
+
+  // 3. 合并失败 → fail-open：不写替换，并把上限抬到最新注入之后
+  {
+    const { ctx, commands } = fakeCtx()
+    apply(ctx, {})
+    const session = sessionWithInstructions('格式不认识的一段文本，无法分段')
+
+    await commands[0].handler({ agent: { session }, rawInput: '--floor prompt', commandId: 'c3' })
+    const result = await commands[0].handler({ agent: { session }, rawInput: '', commandId: 'c3b' })
+    assert.equal(result.kind, 'success', `期望成功，实际：${result.text}`)
+    assert.ok(result.text.includes('未能合并'), `结果必须说明未合并，实际：${result.text}`)
+    assert.equal(
+      session.log.some(event => event.type === 'user/message'
+        && event.surfaceOp?.op === 'replace'
+        && event.surfaceOp.startSeq === 1),
+      false,
+      'fail-open 时不得写合并结果',
+    )
+    assert.ok(session.log.some(event => event.type === 'compaction/start'))
+  }
+
+  // 4. 多个 system 节点（in-history 路由）→ 拒绝，不猜
+  {
+    const { ctx, commands } = fakeCtx()
+    apply(ctx, {})
+    const session = fakeAgentSession([
+      { type: 'system/message', surfaceOp: 'append', data: { message: { role: 'system', content: [] } } },
+      { type: 'system/message', surfaceOp: 'append', data: { message: { role: 'system', content: [] } } },
+      { type: 'user/message', surfaceOp: 'append', data: { role: 'user', content: [] } },
+    ])
+
+    const result = await commands[0].handler({ agent: { session }, rawInput: '', commandId: 'c4' })
+    assert.equal(result.kind, 'error', `期望拒绝，实际：${result.text}`)
+    assert.ok(result.text.includes('in-history'), `拒绝原因必须点名 in-history，实际：${result.text}`)
+    assert.equal(session.log.some(event => event.type === 'compaction/start'), false)
+  }
+}
+
 console.log('host.test.mjs: OK')
