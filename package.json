@@ -1,6 +1,6 @@
 {
   "name": "dsh-session-excerpt",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Truncate older conversation context from the model without deleting session history, with an on-demand recall tool.",
   "type": "module",
   "license": "MIT",
@@ -36,6 +36,8 @@
     "index.js",
     "range.js",
     "truncate.js",
+    "floor.js",
+    "merge.js",
     "recall.js",
     "marker.js",
     "client.js",
@@ -59,10 +61,14 @@
     }
   },
   "peerDependencies": {
-    "@deepseek-ai/schemastery": ">=3.19.0 <4"
+    "@deepseek-ai/schemastery": ">=3.19.0 <4",
+    "@deepseek-ai/dsh-session": ">=0.2.2-rc.5 <0.3.0-0"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/schemastery": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-session": {
       "optional": true
     }
   },

@@ -19,13 +19,34 @@ Context grows with the conversation, so every turn resends the history before it
 ### Slash command
 
 ```text
-/excerpt                  truncate everything up to the latest message
-/excerpt --upto <seq>     truncate up to a specific surface node, inclusive
+/excerpt                     truncate using the saved floor (system prompt only by default)
+/excerpt --upto <seq>        truncate up to a specific surface node, inclusive
+/excerpt --floor system      floor: after the system prompt (default)
+/excerpt --floor prompt      floor: after the workspace instructions (AGENTS.md and friends)
+/excerpt --floor at:<seq>    floor: keep up to this node
 ```
+
+### Truncation floor
+
+The floor means "keep up to this node": everything before it stays, everything after it leaves the model context.
+
+| Floor | Kept through | When to use it |
+|---|---|---|
+| `system` | the system prompt | the default — behaves like starting a fresh context |
+| `prompt` | the workspace instructions | project rules at the top of the session must stay |
+| `at:<seq>` | a message you pick | the opening discussion itself matters |
+
+Setting a floor does **not** truncate; it only records the boundary. The "✂ Truncate" button does the cutting. The floor is persisted with the session (as a `plugin:session-excerpt/floor` log record), survives restart, fork and resume, and takes no model context.
+
+In the UI, the "⌗ Set floor" button sits left of "✂ Truncate" in each finished answer's action row; open it and pick one of the three floors.
+
+**The prompt floor merges repeated injections.** When a workspace instruction file changes, `dsh-agent-instructions` appends the **complete new content** and the older copy stays in context. With this floor the plugin first merges the injections of each file into one up-to-date section at the baseline position, then truncates what follows — so the model sees exactly one current copy. If the merge cannot be done, nothing is merged: the floor moves past the newest injection and the result says so. Extra tokens are preferable to feeding the model stale rules.
+
+**In-history routes are refused.** Some model routes append a changed system prompt in the middle of the history instead of replacing it in place. Any prefix truncation there would leave a stale prompt behind, so the plugin refuses with an explanation and asks you to `/compact` first.
 
 ### Button
 
-The action row under every finished answer has a "✂ Truncate" button. Clicking it opens a confirmation dialog that spells out "OK will truncate this message and everything before it".
+The action row under every finished answer has two buttons: "⌗ Set floor" and "✂ Truncate". The truncate button opens a confirmation dialog that spells out "OK will truncate this message and everything before it".
 
 ### Reading back what was cut
 
