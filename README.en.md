@@ -10,7 +10,7 @@ Context grows with the conversation, so every turn resends the history before it
 
 - **Nothing is deleted**: truncation only changes what the model sees. The log stays append-only and fully replayable.
 - **Two entry points**: the `/excerpt` command, or the "✂ Truncate" button under any finished answer. Both run the same host implementation.
-- **Precise marker**: a separator row marks where the cut happened, plus a badge on that turn saying the conversation above was truncated from the context.
+- **Precise marker**: the host renders a separator row at the cut; each truncation also raises a toast stating how many items and roughly how many tokens were cut.
 - **Recall on demand**: the `session_excerpt_recall` tool offers a status listing, keyword search, time ranges and neighbour expansion. Nothing is read unless asked, so it costs tokens only when used.
 - **Stays off the boundaries**: endpoints automatically skip the system prompt and fall back to cuts that never split a tool call.
 
@@ -19,34 +19,37 @@ Context grows with the conversation, so every turn resends the history before it
 ### Slash command
 
 ```text
-/excerpt                     truncate using the saved floor (system prompt only by default)
-/excerpt --upto <seq>        truncate up to a specific surface node, inclusive
-/excerpt --floor system      floor: after the system prompt (default)
-/excerpt --floor prompt      floor: after the workspace instructions (AGENTS.md and friends)
-/excerpt --floor at:<seq>    floor: keep up to this node
+/excerpt                          truncate using the saved floor
+/excerpt --upto <seq>             truncate up to a specific surface node, inclusive
+/excerpt --anchor <seq>           set an anchor: keep up to this message
+/excerpt --anchor none            clear the anchor
+/excerpt --keep-prompt on|off     whether to merge and keep the workspace instructions (default on)
 ```
 
 ### Truncation floor
 
-The floor means "keep up to this node": everything before it stays, everything after it leaves the model context.
+The floor is made of two independent settings: a **keep user instructions** switch and an optional **anchor**. The system prompt is always kept and has no switch.
 
-| Floor | Kept through | When to use it |
-|---|---|---|
-| `system` | the system prompt | the default — behaves like starting a fresh context |
-| `prompt` | the workspace instructions | project rules at the top of the session must stay |
-| `at:<seq>` | a message you pick | the opening discussion itself matters |
+| Setting | What truncation does |
+|---|---|
+| switch on, no anchor | truncate after the system prompt — keep the system prompt and the merged user instructions, clear the rest of the conversation |
+| switch on, with an anchor | leave the head untouched and truncate after the anchor |
+| switch off | no merge, no instructions kept; whatever is cut gets re-injected by the host next turn |
 
-Setting a floor does **not** truncate; it only records the boundary. The "✂ Truncate" button does the cutting. The floor is persisted with the session (as a `plugin:session-excerpt/floor` log record), survives restart, fork and resume, and takes no model context.
+**The switch: keep user instructions** (on by default). When an instruction file changes, `dsh-agent-instructions` appends the **complete new content** and the old copy stays in context. With the switch on, the plugin merges the injections of each file into one up-to-date copy: with no anchor it writes the merged copy back to the baseline (the kept prefix is only the system prompt plus instructions, so the cache cost is negligible); with an anchor the head is untouched and the difference from the baseline is appended after the checkpoint. If merging is not possible it says so in the result.
 
-In the UI, the "⌗ Set floor" button sits left of "✂ Truncate" in each finished answer's action row; open it and pick one of the three floors.
+**The anchor: keep up to a message.** Click "⌅ Set floor" under any finished answer to pin the boundary there; click again to clear it. Setting an anchor validates on the spot — pointing at a message that is no longer in context fails immediately instead of at truncation time.
 
-**The prompt floor merges repeated injections.** When a workspace instruction file changes, `dsh-agent-instructions` appends the **complete new content** and the older copy stays in context. With this floor the plugin first merges the injections of each file into one up-to-date section at the baseline position, then truncates what follows — so the model sees exactly one current copy. If the merge cannot be done, nothing is merged: the floor moves past the newest injection and the result says so. Extra tokens are preferable to feeding the model stale rules.
+Setting a floor does **not** truncate; it only writes a `plugin:session-excerpt/floor` log record that survives restart, fork and resume and takes no model context.
 
 **In-history routes are refused.** Some model routes append a changed system prompt in the middle of the history instead of replacing it in place. Any prefix truncation there would leave a stale prompt behind, so the plugin refuses with an explanation and asks you to `/compact` first.
 
-### Button
+### Button and header controls
 
-The action row under every finished answer has two buttons: "⌗ Set floor" and "✂ Truncate". The truncate button opens a confirmation dialog that spells out "OK will truncate this message and everything before it".
+- Under every finished answer: "⌅ Set floor" (shown as "⌅ Floor set" once chosen) and "✂ Truncate".
+- At the top of the session page: the "Keep user instructions" switch and "⇥ Jump to floor" (hover shows the turn, click scrolls there).
+- Truncating, setting a floor and clearing it each show a toast at the top for about 8 seconds.
+- Buttons dim and sink while pressed and go semi-transparent while a command runs.
 
 ### Reading back what was cut
 
@@ -101,10 +104,10 @@ Nothing is read unless asked; you pay only for the window you request. The tool 
 
 ## The two markers on screen
 
-1. **Separator row** (position-exact): rendered by the host from the compaction events, landing on the cut. Its **title wording is the host's own "compacted" phrasing and cannot be changed by this plugin**.
-2. **Truncation badge** (custom wording): a badge on that turn reads that the conversation above was truncated from the context, distinguishing a truncation from a compaction.
+1. **Separator row**: rendered by the host from the compaction events, landing on the cut. Its **title wording is the host's own "compacted" phrasing and cannot be changed by this plugin**.
+2. **Truncation notice**: after each truncation a toast at the top reports how many items were cut and the approximate token count; when the cut falls inside a turn, that turn's tail also shows the badge.
 
-Together they answer both "where" and "what".
+Together they answer both "where" and "how much".
 
 ## Behaviour notes
 
@@ -121,7 +124,7 @@ Published on npm, so install it directly:
 dsh plugin --profile <profile> add dsh-session-excerpt
 ```
 
-> For the first 24 hours after a release, pnpm skips a version that is too new and resolves nothing. Name the version instead: `dsh plugin --profile <profile> add dsh-session-excerpt@0.1.0`.
+> For the first 24 hours after a release, pnpm skips a version that is too new and resolves nothing. Name the version instead: `dsh plugin --profile <profile> add dsh-session-excerpt@0.2.0`.
 
 Then enable the row on the Plugins page and restart DeepSeek Harness — the client half is a browser module, so refresh the page once too.
 
@@ -135,7 +138,7 @@ dsh plugin --profile <profile> add link:/absolute/path/to/dsh-session-excerpt
 
 That command just forwards the dependency to pnpm. **Sitting in `node_modules` does not make DSH load it** — what actually decides is `dsh.profile.bundles` in the profile's `package.json`; without that entry the plugin silently never loads and nothing is reported. So afterwards, enable the `dsh-session-excerpt` row on the Plugins page.
 
-Requires DSH **0.2.2-rc.5 or newer, below 0.3.0**. Outside that range DSH skips the plugin with a diagnostic instead of running it incompatibly.
+Requires DSH **0.2.2-rc.5 or newer, below 0.4.0** (0.3.0-rc.2 is supported and tested). Outside that range DSH skips the plugin with a diagnostic instead of running it incompatibly.
 
 Once configured, **restart DeepSeek Harness**. The client half is a browser module, so refresh the page once as well.
 
