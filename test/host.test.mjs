@@ -613,4 +613,24 @@ function seededSession() {
   }
 }
 
+// ── tools 服务晚就绪：用 ctx.inject 等它（0.3.0 实测找回工具丢失） ────────
+{
+  const { apply } = await import('../index.js')
+  const registered = []
+  let injectedDeps
+  const ctx = {
+    commands: { register: () => () => {} },
+    // 模拟 0.3.0 启动时 apply 那一刻 tools 还没就绪
+    get: () => undefined,
+    inject: (deps, cb) => {
+      injectedDeps = deps
+      cb({ tools: { register: definition => { registered.push(definition); return () => {} } } })
+    },
+  }
+  apply(ctx, {})
+  assert.deepEqual(injectedDeps, ['tools'], '必须声明对 tools 服务的依赖')
+  assert.equal(registered.length, 1, 'tools 就绪后应注册找回工具')
+  assert.equal(registered[0].name, 'session_excerpt_recall')
+}
+
 console.log('host.test.mjs: OK')

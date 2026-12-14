@@ -518,10 +518,12 @@ export function apply(ctx, rawConfig) {
     handler: invocation => runExcerpt(ctx, invocation),
   })
 
-  const tools = typeof ctx.get === 'function' ? ctx.get('tools') : undefined
-  if (tools === undefined || typeof tools.register !== 'function') return
-
-  tools.register({
+  const registerRecallTool = (targetCtx) => {
+    const tools = targetCtx?.tools !== undefined && typeof targetCtx.tools.register === 'function'
+      ? targetCtx.tools
+      : (typeof targetCtx?.get === 'function' ? targetCtx.get('tools') : undefined)
+    if (tools === undefined || typeof tools.register !== 'function') return
+    tools.register({
     name: 'session_excerpt_recall',
     description: RECALL_TOOL_DESCRIPTION,
     parameters: {
@@ -582,7 +584,18 @@ export function apply(ctx, rawConfig) {
       if (agent?.session === undefined) return '找不到发起调用的会话，无法查回。'
       return runRecall(agent.session, args ?? {}, resolved)
     },
-  })
+    })
+  }
+
+  if (typeof ctx.inject === 'function') {
+    // 0.3.0 实测：tools 服务可能晚于本插件 apply 才就绪。此时 ctx.get('tools') 取到 undefined
+    // 直接 return，工具从此再不会注册（0.3.0 上请求头里就没有 session_excerpt_recall）。
+    // 用 inject 等它就绪，服务变动时 Cordis 会自动重跑回调。
+    ctx.inject(['tools'], (toolCtx) => { registerRecallTool(toolCtx) })
+  } else {
+    // 测试夹具没有 ctx.inject：同步取一次。
+    registerRecallTool(ctx)
+  }
 }
 
 export { EXCERPT_USAGE }
