@@ -178,7 +178,7 @@ function estimateTokens(ctx, session, shadowedSeqs) {
 }
 
 /**
- * 宿主记录 API（`@deepseek-ai/dsh-session`）。
+ * 宿主记录 API（`@deepseek-ai/dsh-session-store`，旧版在 `@deepseek-ai/dsh-session`）。
  *
  * 官方包，但插件必须在纯 Node 下也能加载，因此一律动态 import；测试与嵌入方
  * 可以通过 {@link configureSessionRecords} 预先注入，正常运行时由 {@link apply} 解析。
@@ -195,17 +195,41 @@ export function configureSessionRecords(api) {
 }
 
 /**
- * 解析宿主记录 API；不可用时返回 undefined。
+ * 从已加载的模块里取记录 API。
+ *
+ * `appendPluginRecord` / `pluginRecordOf` 在 0.2.3-alpha.3 迁到了
+ * `@deepseek-ai/dsh-session-store`；0.2.2 仍在 `@deepseek-ai/dsh-session`。
+ * 形状不对返回 undefined，由调用方决定回退。
+ * @param {unknown} mod 模块命名空间
+ * @returns {{ appendPluginRecord: Function, pluginRecordOf: Function } | undefined}
+ */
+export function sessionRecordsFrom(mod) {
+  const candidate = /** @type {Record<string, unknown> | null | undefined} */ (mod)
+  if (candidate === null || candidate === undefined || typeof candidate !== 'object') return undefined
+  if (typeof candidate.appendPluginRecord !== 'function' || typeof candidate.pluginRecordOf !== 'function') return undefined
+  return {
+    appendPluginRecord: candidate.appendPluginRecord,
+    pluginRecordOf: candidate.pluginRecordOf,
+  }
+}
+
+/** 记录 API 的候选包：新归属包优先，旧包回退。 */
+const SESSION_RECORDS_PACKAGES = ['@deepseek-ai/dsh-session-store', '@deepseek-ai/dsh-session']
+
+/**
+ * 按候选顺序解析宿主记录 API；都不可用时返回 undefined。
  * @returns {Promise<{ appendPluginRecord: Function, pluginRecordOf: Function } | undefined>}
  */
 async function loadSessionRecords() {
-  try {
-    const mod = await import('@deepseek-ai/dsh-session')
-    if (typeof mod?.appendPluginRecord !== 'function' || typeof mod?.pluginRecordOf !== 'function') return undefined
-    return { appendPluginRecord: mod.appendPluginRecord, pluginRecordOf: mod.pluginRecordOf }
-  } catch {
-    return undefined
+  for (const candidate of SESSION_RECORDS_PACKAGES) {
+    try {
+      const api = sessionRecordsFrom(await import(candidate))
+      if (api !== undefined) return api
+    } catch {
+      // 包不存在时继续试下一个
+    }
   }
+  return undefined
 }
 
 /**

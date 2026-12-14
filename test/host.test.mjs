@@ -570,4 +570,47 @@ function seededSession() {
   }
 }
 
+// ── 记录 API 解析：优先 session-store，回退 dsh-session ────────────────
+{
+  const { readFileSync } = await import('node:fs')
+  const { sessionRecordsFrom } = await import('../index.js')
+
+  // 形状不对的模块返回 undefined
+  assert.equal(sessionRecordsFrom(undefined), undefined)
+  assert.equal(sessionRecordsFrom({}), undefined)
+  assert.equal(sessionRecordsFrom({ appendPluginRecord: () => {} }), undefined)
+
+  // 两个函数都在时取出
+  const append = () => 1
+  const of = () => null
+  assert.deepEqual(sessionRecordsFrom({ appendPluginRecord: append, pluginRecordOf: of }), {
+    appendPluginRecord: append,
+    pluginRecordOf: of,
+  })
+
+  // 候选顺序：session-store 必须在 dsh-session 之前
+  const source = readFileSync(new URL('../index.js', import.meta.url), 'utf8')
+  const storeAt = source.indexOf('@deepseek-ai/dsh-session-store')
+  const sessionAt = source.indexOf("'@deepseek-ai/dsh-session'")
+  assert.ok(storeAt > -1, '必须尝试 @deepseek-ai/dsh-session-store')
+  assert.ok(sessionAt > -1, '必须保留 @deepseek-ai/dsh-session 回退')
+  assert.ok(storeAt < sessionAt, 'session-store 必须排在 dsh-session 之前')
+}
+
+// ── 清单：0.3.0-rc.2 兼容与发布文件完整 ──────────────────────────────
+{
+  const { readFileSync } = await import('node:fs')
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  assert.ok(pkg.engines.dsh.includes('>=0.2.2-rc.5'), `engines.dsh 应覆盖 0.2.2-rc.5：${pkg.engines.dsh}`)
+  assert.equal(pkg.engines.dsh.includes('0.3.0-0'), false, 'engines.dsh 不得再把 0.3.0 预发布挡在外面')
+  assert.ok(pkg.peerDependencies['@deepseek-ai/dsh-session-store'], '必须声明会话存储包 peer')
+  assert.equal(pkg.files.includes('diff.js'), true, 'files 必须包含 diff.js')
+  // index.js 的本地 import 都要进 files
+  const source = readFileSync(new URL('../index.js', import.meta.url), 'utf8')
+  const local = [...source.matchAll(/from '\.\/([a-z-]+\.js)'/gu)].map(m => m[1])
+  for (const file of new Set(local)) {
+    assert.equal(pkg.files.includes(file), true, `files 缺少 ${file}`)
+  }
+}
+
 console.log('host.test.mjs: OK')
