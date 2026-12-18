@@ -13,7 +13,7 @@ Context grows with the conversation, so every turn resends the history before it
 - **Precise marker**: the host renders a separator row at the cut; each truncation also raises a toast stating how many items and roughly how many tokens were cut.
 - **Recall on demand**: the `session_excerpt_recall` tool offers a status listing, keyword search, time ranges and neighbour expansion. Nothing is read unless asked, so it costs tokens only when used.
 - **Stays off the boundaries**: endpoints automatically skip the system prompt and fall back to cuts that never split a tool call.
-- **Carry**: `/carry` or the "Carry" button under each finished answer copies the currently retained context into a new session and opens it — the reverse of a branch (it keeps the lower half), leaving the original session untouched.
+- **Carry**: `/carry` or the "Carry" button under each finished answer copies the currently retained context into a new session and opens it — the reverse of a branch (it keeps the lower half), leaving the original session untouched. Each answer's button uses that answer as its cutoff, copying only up to and including it; `/carry` with no arguments copies the whole currently retained context, and `/carry --to <seq>` names a cutoff node explicitly.
 
 ## Usage
 
@@ -26,6 +26,7 @@ Context grows with the conversation, so every turn resends the history before it
 /excerpt --anchor none            clear the anchor
 /excerpt --keep-prompt on|off     whether to merge and keep the workspace instructions (default on)
 /carry                           carry: copy the currently retained context into a new session
+/carry --to <seq>                carry: keep only up to the given surface node (inclusive)
 ```
 
 ### Truncation floor
@@ -57,10 +58,11 @@ Setting a floor does **not** truncate; it only writes a `plugin:session-excerpt/
 
 Copies the part that is **still retained in the model-visible context** into a new session as its opening, then opens the new session (the reverse of a branch, which keeps the upper half). The original session is never modified.
 
+- **Cutoff position**: the "延续重组" button under an answer uses that answer as its cutoff — only the retained dialogue up to and including that answer is copied; anything after it is left behind. `/carry` with no arguments still copies the whole currently retained context; `/carry --to <seq>` explicitly names the cutoff surface node (seq is the visible-context node number, not a round number; `/excerpt --upto` cuts through a node, while `--to` keeps through it). Choosing a cutoff only affects this copy: the original session is not truncated, and no floor or checkpoint is written. If the cutoff splits a tool call, everything that can be kept is kept; invalid call blocks / orphan results across the cutoff are dropped and counted in the success text.
 - **What is copied**: real user prompts, assistant replies (thinking, text and tool-call blocks) and tool results. Tool calls are re-paired by `callId`; fragments without a complete pair are dropped and counted in the result (e.g. "丢弃 2 条不完整片段").
 - **What is not copied**: system prompts, user instructions (AGENTS.md and friends), injected reminders such as time, skill catalogs or runtime context, and truncation checkpoints. The new session injects its own, so it continues cleanly from the retained part instead of carrying stale reminders.
 - **Title and origin**: the new title is "original title（延续重组）"; a `plugin:session-excerpt/carry` record at the end of the new log keeps the source session id (never enters the model context). Message ids and tool-call ids are freshly generated; attachment references reuse the global attachment store, so images and files still resolve.
-- **Entry and confirmation**: the "延续重组" button under each finished answer opens a confirmation dialog, then creates the session and switches to it automatically. The `/carry` slash command runs directly without a dialog; typed by hand it cannot switch the client layout, so the new session appears in the sidebar instead.
+- **Entry and confirmation**: the "延续重组" button under each finished answer opens a confirmation dialog that states the cutoff ("up to this answer"), then creates the session and switches to it automatically. The `/carry` slash command (with no `--to`, it copies the whole retained context) runs directly without a dialog; typed by hand it cannot switch the client layout, so the new session appears in the sidebar instead.
 - **Preconditions**: only when the current turn is idle and no compaction lock is held. If there is no dialogue to carry (only system prompt, injections or checkpoints) or every fragment is incomplete, the command fails with a clear error and creates nothing.
 - **Version**: creation uses the host's 0.3.0-rc.4 `sessionData` / `agents` / `workspaceRegistry` services. On older hosts lacking them, `/carry` reports that it is unsupported instead of failing silently; other features are unaffected.
 

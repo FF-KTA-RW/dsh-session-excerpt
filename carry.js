@@ -14,6 +14,9 @@ export const CARRY_RECORD_TYPE = 'plugin:session-excerpt/carry'
 /** 新会话标题后缀。 */
 export const CARRY_TITLE_SUFFIX = '（延续重组）'
 
+/** `/carry` 参数用法文本。 */
+export const CARRY_USAGE = '用法：/carry [--to <seq>]（--to 表示保留到该 surface 节点为止，含该节点；不带参数则复制当前全部保留段）。'
+
 /** seed 构建失败（没有可延续的对话、片段全残缺等）。 */
 export class CarrySeedError extends Error {}
 
@@ -38,6 +41,25 @@ export function toolCallIdOf(event) {
 }
 
 /**
+ * 解析 `/carry` 的参数。
+ *
+ * 支持两种写法：无参数（复制当前全部保留段）与 `--to <seq>`（保留到该 surface 节点为止，含它）。
+ * 其余写法（缺值、非数字、负数、小数、多余参数、重复 flag）一律按用法错误拒绝。
+ * @param {unknown} rawInput 指令参数原文
+ * @returns {{ cutoffSeq: number | undefined } | { error: string }} 解析结果
+ */
+export function parseCarryArgs(rawInput) {
+  const text = typeof rawInput === 'string' ? rawInput.trim() : ''
+  if (text === '') return { cutoffSeq: undefined }
+  const parts = text.split(/\s+/u)
+  if (parts.length === 2 && parts[0] === '--to' && /^\d+$/u.test(parts[1])) {
+    const seq = Number(parts[1])
+    if (Number.isSafeInteger(seq)) return { cutoffSeq: seq }
+  }
+  return { error: CARRY_USAGE }
+}
+
+/**
  * 把当前 surface 上保留的对话与工具调用重建为新会话的 seed 事件。
  *
  * 规则：
@@ -50,8 +72,10 @@ export function toolCallIdOf(event) {
  * - 时间向已写最大值钳制为非递减；结构事件沿用当前时间；
  * - 第一回合第一个 step 里放空内容的 system 头（resume 时由宿主替换）与可选的 session/title；
  * - 末尾写 `plugin:session-excerpt/carry` 记录（ignorable），保存源会话 id。
+ * - 可选 `cutoffSeq`：只取当前 surface 上直到该节点（含它）为止的节点；节点必须还在当前可见
+ *   surface 里，否则报错。跨过截止点的工具调用块/结果按上面的配对规则丢弃并计入 `dropped`。
  * @param {{ nodes: readonly number[], events: readonly any[], sourceSessionId?: string, title?: string,
- *   createMessageId?: () => string, createCallId?: () => string }} input 输入
+ *   cutoffSeq?: number, createMessageId?: () => string, createCallId?: () => string }} input 输入
  * @returns {{ events: any[], title: string | undefined, kept: number, dropped: number, turns: number }} seed 与统计
  */
 export function buildCarrySeed(input) {
@@ -60,6 +84,19 @@ export function buildCarrySeed(input) {
   const createMessageId = typeof input.createMessageId === 'function' ? input.createMessageId : () => randomUUID()
   const createCallId = typeof input.createCallId === 'function' ? input.createCallId : () => `call_${randomBytes(12).toString('hex')}`
   const title = typeof input.title === 'string' && input.title !== '' ? input.title : undefined
+
+  // 截止位置：必须还在当前 surface 上；只保留它（含）之前的节点，后续过滤/配对/重排照旧。
+  let surfaceNodes = nodes
+  if (input.cutoffSeq !== undefined) {
+    if (!Number.isSafeInteger(input.cutoffSeq) || input.cutoffSeq < 0) {
+      throw new CarrySeedError(`无效的延续重组截止位置：${String(input.cutoffSeq)}。`)
+    }
+    const cutoffIndex = nodes.indexOf(input.cutoffSeq)
+    if (cutoffIndex === -1) {
+      throw new CarrySeedError(`延续重组截止位置（seq ${input.cutoffSeq}）不在当前可见上下文中，请重新选择。`)
+    }
+    surfaceNodes = nodes.slice(0, cutoffIndex + 1)
+  }
 
   // 每个 seq 所属的回合（该 seq 之前最近一个 turn/start）。
   const turnAt = new Array(events.length)
@@ -72,7 +109,7 @@ export function buildCarrySeed(input) {
 
   // 1. 候选：surface 顺序上的对话节点。
   const candidates = []
-  for (const seq of nodes) {
+  for (const seq of surfaceNodes) {
     const event = events[seq]
     if (event === undefined || event === null) continue
     if (event.type === 'user/message') {

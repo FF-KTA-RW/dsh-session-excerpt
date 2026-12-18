@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
 import {
+  CARRY_USAGE,
   CARRY_RECORD_TYPE,
   CARRY_TITLE_SUFFIX,
   CarrySeedError,
   buildCarrySeed,
   carryTitle,
+  parseCarryArgs,
   toolCallIdOf,
 } from '../carry.js'
 import { apply } from '../index.js'
@@ -331,7 +333,7 @@ const invoke = (session, rawInput = '', commandId = 'cmd-carry') => ({ agent: { 
   const session = carrySession()
   const r1 = await carryOf(commands).handler(invoke(session, ' --now'))
   assert.equal(r1.kind, 'error')
-  assert.ok(r1.text.includes('不接受参数'))
+  assert.ok(r1.text.includes('用法：/carry'), '无效参数必须回用法文本')
   const r2 = await carryOf(commands).handler({ rawInput: '' })
   assert.equal(r2.kind, 'error')
   assert.ok(r2.text.includes('找不到当前会话'))
@@ -459,6 +461,159 @@ const invoke = (session, rawInput = '', commandId = 'cmd-carry') => ({ agent: { 
   assert.equal(r3.kind, 'error')
   assert.ok(r3.text.includes('已创建') && r3.text.includes('未能加入工作区侧边栏'))
   assert.ok(r3.text.includes(attachFail.calls[0][1].id), '失败文本带出新会话 id')
+}
+
+// ══════════════════════════════════════════════════════════════════
+// 截止位置：parseCarryArgs
+// ══════════════════════════════════════════════════════════════════
+{
+  assert.equal(typeof CARRY_USAGE, 'string')
+  assert.ok(CARRY_USAGE.includes('用法：/carry [--to <seq>]'))
+  assert.deepEqual(parseCarryArgs(''), { cutoffSeq: undefined })
+  assert.deepEqual(parseCarryArgs('   '), { cutoffSeq: undefined })
+  assert.deepEqual(parseCarryArgs(undefined), { cutoffSeq: undefined })
+  assert.deepEqual(parseCarryArgs(null), { cutoffSeq: undefined })
+  assert.deepEqual(parseCarryArgs('--to 42'), { cutoffSeq: 42 })
+  assert.deepEqual(parseCarryArgs('  --to   0  '), { cutoffSeq: 0 })
+  for (const bad of ['--to', '--to x', '--to -1', '--to 1.5', '--to 1 2', '--to 1 --to 2',
+    '--upto 1', '--to 9007199254740993', '1', '--to 42 extra']) {
+    const parsed = parseCarryArgs(bad)
+    assert.equal('error' in parsed, true, `应拒绝参数写法: ${bad}`)
+    assert.equal(parsed.error, CARRY_USAGE)
+  }
+}
+
+// ══════════════════════════════════════════════════════════════════
+// 截止位置：buildCarrySeed 的 cutoffSeq（保留到该节点为止，含它）
+// ══════════════════════════════════════════════════════════════════
+
+/** 两个完整回合（用户→助手），用于截止位置测试。 */
+function cutoffSource() {
+  return log([
+    { type: 'turn/start', data: { turn: 1 } },
+    { type: 'user/message', surfaceOp: 'append', data: userText('u1') },
+    { type: 'assistant/message', surfaceOp: 'append', data: { turn: 1, step: 1, message: asst('a1', [{ type: 'text', text: '答一' }]), stream: [] } },
+    { type: 'turn/start', data: { turn: 2 } },
+    { type: 'user/message', surfaceOp: 'append', data: { ...userText('u2'), content: [{ type: 'text', text: '第二回合' }] } },
+    { type: 'assistant/message', surfaceOp: 'append', data: { turn: 2, step: 1, message: asst('a2', [{ type: 'text', text: '答二' }]), stream: [] } },
+  ])
+}
+
+{
+  const events = cutoffSource()
+  const nodes = events.filter(e => e.surfaceOp !== undefined).map(e => e.seq)
+  assert.deepEqual(nodes, [1, 2, 4, 5])
+
+  // 截止在第一个回合的回答（含）：只带该回答及之前的对话。
+  const cut1 = buildCarrySeed({ nodes, events, cutoffSeq: 2, ...ids() })
+  assert.equal(cut1.turns, 1)
+  assert.equal(cut1.kept, 2)
+  assert.deepEqual(cut1.events.filter(e => e.type === 'user/message').map(e => e.data.content[0].text), ['你好'])
+  assert.deepEqual(cut1.events.filter(e => e.type === 'assistant/message').map(e => e.data.message.content[0].text), ['答一'])
+
+  // 截止在第二回合的用户消息上：此前对话全带，但第二个回答不在。
+  const cut2 = buildCarrySeed({ nodes, events, cutoffSeq: 4, ...ids() })
+  assert.equal(cut2.turns, 2)
+  assert.equal(cut2.kept, 3)
+  assert.deepEqual(cut2.events.filter(e => e.type === 'user/message').map(e => e.data.content[0].text), ['你好', '第二回合'])
+  assert.deepEqual(cut2.events.filter(e => e.type === 'assistant/message').map(e => e.data.message.content[0].text), ['答一'])
+
+  // 截止在最后一个回答（含）= 与不带 cutoff 的节点范围一致。
+  const cut3 = buildCarrySeed({ nodes, events, cutoffSeq: 5, ...ids() })
+  assert.equal(cut3.turns, 2)
+  assert.equal(cut3.kept, 4)
+  assert.deepEqual(cut3.events.filter(e => e.type === 'assistant/message').map(e => e.data.message.content[0].text), ['答一', '答二'])
+
+  // 截止在 turn/start（不是 surface 节点）：报「不在当前可见上下文」；非法类型报无效。
+  assert.throws(() => buildCarrySeed({ nodes, events, cutoffSeq: 3, ...ids() }), error => error instanceof CarrySeedError && error.message.includes('不在当前可见上下文'))
+  assert.throws(() => buildCarrySeed({ nodes, events, cutoffSeq: 99, ...ids() }), error => error instanceof CarrySeedError && error.message.includes('seq 99'))
+  assert.throws(() => buildCarrySeed({ nodes, events, cutoffSeq: -1, ...ids() }), error => error instanceof CarrySeedError && error.message.includes('无效'))
+  assert.throws(() => buildCarrySeed({ nodes, events, cutoffSeq: 1.5, ...ids() }), CarrySeedError)
+  // 无 cutoff 仍是原来的全量（回归）
+  assert.equal(buildCarrySeed({ nodes, events, ...ids() }).kept, 4)
+  assert.throws(() => buildCarrySeed({ nodes, events, cutoffSeq: 0, ...ids() }), CarrySeedError)
+}
+
+// 截止切在工具调用中间：尽量保，无效调用块丢弃并计数（不产生孤儿结果）
+{
+  const events = log([
+    { type: 'turn/start', data: { turn: 1 } },
+    { type: 'user/message', surfaceOp: 'append', data: userText('u1') },                                       // 1
+    { type: 'assistant/message', surfaceOp: 'append', data: { turn: 1, step: 1, message: asst('a1', [{ type: 'text', text: '先答' }, call('call_cut')]), stream: [] } }, // 2
+    { type: 'tool/call', data: { turn: 1, step: 1, callId: 'call_cut', name: 'run_code', arguments: '{}' } },
+    { type: 'tool/result', surfaceOp: 'append', data: { turn: 1, step: 1, message: result('t1', 'call_cut') } }, // 4
+    { type: 'assistant/message', surfaceOp: 'append', data: { turn: 1, step: 2, message: asst('a2', [{ type: 'text', text: '答二' }]), stream: [] } }, // 5
+  ])
+  const nodes = [1, 2, 4, 5]
+  const full = buildCarrySeed({ nodes, events, ...ids() })
+  assert.equal(full.kept, 4, '不带 cutoff 时调用配对成功，留下 4 条')
+  assert.equal(full.dropped, 0)
+
+  const cut = buildCarrySeed({ nodes, events, cutoffSeq: 2, ...ids() })
+  assert.equal(cut.kept, 2, '用户消息 + 截断后的助手消息（仅文本）')
+  assert.equal(cut.dropped, 1, '跨过截止点的 tool-call 块被丢弃并计数')
+  assert.equal(cut.events.some(e => e.type === 'tool/call' || e.type === 'tool/result'), false)
+  const asstOut = cut.events.find(e => e.type === 'assistant/message')
+  assert.deepEqual(asstOut.data.message.content.map(b => b.type), ['text'])
+  assert.equal(asstOut.data.message.content[0].text, '先答')
+  assert.equal(cut.turns, 1)
+}
+
+// ══════════════════════════════════════════════════════════════════
+// runCarry 的 cutoff：--to <seq> 传进 builder、成功文本、拒绝路径
+// ══════════════════════════════════════════════════════════════════
+{
+  const { calls, services } = fakeServices()
+  const { ctx, commands } = fakeCtx(services)
+  apply(ctx, {})
+  // carrySession 的事件：0 system, 1 turn/start, 2 step/start, 3 user, 4 assistant, 5 step/end, 6 turn/end, 7 title
+  // surface nodes = [0,3,4]。--to 3 只保留到 user 消息，assistant 不带。
+  const before = calls.length
+  const r = await carryOf(commands).handler(invoke(carrySession(), '--to 3'))
+  assert.equal(r.kind, 'success', r.text)
+  const create = calls.slice(before).find(c => c[0] === 'create')
+  assert.ok(create !== undefined, '应当创建了新会话')
+  const seed = create[2].seed
+  assert.equal(seed.some(e => e.type === 'assistant/message'), false, '截止在 user 消息时，之后的助手回答不带')
+  assert.equal(seed.filter(e => e.type === 'user/message').length, 1)
+  assert.ok(seed.some(e => e.type === 'user/message' && e.data.content[0].text === '你好'))
+  assert.ok(r.text.includes('截止于 seq 3'), r.text)
+  assert.ok(r.text.includes('保留 1 条消息'), r.text)
+  assert.ok(r.text.includes('1 个回合'), r.text)
+
+  // --to 4 = 最后一条回答：与无参数的全部保留段结果一致
+  const first = await carryOf(commands).handler(invoke(carrySession(), ''))
+  const cutAt4 = await carryOf(commands).handler(invoke(carrySession(), '--to 4'))
+  assert.equal(first.kind, 'success')
+  assert.equal(cutAt4.kind, 'success')
+  assert.equal(cutAt4.text.includes('截止于 seq 4'), true)
+  assert.equal(first.text.includes('截止于'), false, '无 cutoff 的旧文本不变')
+  const creates = calls.filter(c => c[0] === 'create')
+  const fullSeed = creates.at(-2)[2].seed
+  const cutSeed = creates.at(-1)[2].seed
+  assert.equal(cutSeed.filter(e => e.type === 'assistant/message').length, fullSeed.filter(e => e.type === 'assistant/message').length)
+  assert.equal(cutSeed.filter(e => e.type === 'user/message').length, fullSeed.filter(e => e.type === 'user/message').length)
+}
+
+// --to 语法错误 / 不在当前 surface：不创建会话，错误可见
+{
+  const { calls, services } = fakeServices()
+  const { ctx, commands } = fakeCtx(services)
+  apply(ctx, {})
+  const before = calls.length
+  for (const bad of ['--to', '--to x', '--to -1', '--to 1.5', '--to 3 --to 4']) {
+    const r = await carryOf(commands).handler(invoke(carrySession(), bad))
+    assert.equal(r.kind, 'error', bad)
+    assert.ok(r.text.includes('用法：/carry'), bad)
+  }
+  // seq 1 是 turn/start，不是 surface 节点
+  const r1 = await carryOf(commands).handler(invoke(carrySession(), '--to 1'))
+  assert.equal(r1.kind, 'error')
+  assert.ok(r1.text.includes('不在当前可见上下文'))
+  const r2 = await carryOf(commands).handler(invoke(carrySession(), '--to 99'))
+  assert.equal(r2.kind, 'error')
+  assert.ok(r2.text.includes('不在当前可见上下文'))
+  assert.equal(calls.length, before, '错误路径不 touch 服务，不创建会话')
 }
 
 console.log('carry.test.mjs: OK')

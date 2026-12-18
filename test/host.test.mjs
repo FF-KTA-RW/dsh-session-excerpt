@@ -105,6 +105,8 @@ function seededSession() {
   assert.equal(carryCommand.definitionId, 'dsh-session-excerpt/carry')
   assert.ok(typeof carryCommand.description === 'string' && carryCommand.description.length > 0)
   assert.equal(typeof carryCommand.handler, 'function')
+  assert.ok(carryCommand.input !== undefined && typeof carryCommand.input.hint === 'string', 'carry 必须声明 input.hint，输入框才会把带参数的 /carry 当命令')
+  assert.ok(carryCommand.input.hint.includes('--to <seq>'))
 
   assert.equal(tools.length, 1, '应注册一个找回工具')
   assert.equal(tools[0].name, 'session_excerpt_recall')

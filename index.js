@@ -10,7 +10,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { buildCarrySeed, carryTitle } from './carry.js'
+import { buildCarrySeed, carryTitle, parseCarryArgs } from './carry.js'
 import {
   EXCERPT_USAGE,
   parseExcerptArgs,
@@ -461,9 +461,8 @@ function latestSessionTitle(events) {
 async function runCarry(ctx, invocation) {
   const session = invocation?.agent?.session
   if (session === undefined) return { kind: 'error', text: '找不到当前会话。' }
-  if (typeof invocation.rawInput === 'string' && invocation.rawInput.trim() !== '') {
-    return { kind: 'error', text: '用法：/carry（不接受参数）。' }
-  }
+  const parsed = parseCarryArgs(invocation.rawInput)
+  if ('error' in parsed) return { kind: 'error', text: parsed.error }
   if (findOpenTurn(session) !== null) {
     return { kind: 'error', text: '当前回合仍在进行，请等它结束后再延续重组。' }
   }
@@ -484,6 +483,7 @@ async function runCarry(ctx, invocation) {
       events,
       sourceSessionId: header.id,
       title: carryTitle(latestSessionTitle(events)),
+      cutoffSeq: parsed.cutoffSeq,
     })
   } catch (error) {
     return { kind: 'error', text: describeError(error) }
@@ -535,6 +535,7 @@ async function runCarry(ctx, invocation) {
   }
 
   let text = `已延续重组为新会话 ${newId}（保留 ${built.kept} 条消息，${built.turns} 个回合`
+  if (parsed.cutoffSeq !== undefined) text += `，截止于 seq ${parsed.cutoffSeq}`
   if (built.dropped > 0) text += `，丢弃 ${built.dropped} 条不完整片段`
   text += '）。'
   return { kind: 'success', text }
@@ -636,6 +637,7 @@ export function apply(ctx, rawConfig) {
     definitionId: 'dsh-session-excerpt/carry',
     name: 'carry',
     description: CARRY_DESCRIPTIONS[language],
+    input: { hint: '--to <seq>（省略则复制当前全部保留段）' },
     handler: invocation => runCarry(ctx, invocation),
   })
 

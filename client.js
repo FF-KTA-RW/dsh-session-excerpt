@@ -199,19 +199,30 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * 「延续重组」按钮：把当前保留的上下文复制为新会话并打开。
+     * 「延续重组」按钮：把当前保留到这条回答为止的上下文复制为新会话并打开。
      *
      * 入口按需求放在每轮已完成回答的操作行；实际动作由宿主 `/carry` 完成。
      * 成功后 runCarry（apply 内注入）会负责把界面切到新会话，并在失败时降级说明。
      * @param {object} props 槽位 props
      */
     function CarryAction(props) {
-      const { sessionId, runCarry } = props
+      const { messageId, useChat, sessionId, runCarry } = props
+      const useSnap = typeof useChat === 'function' ? useChat : useNoopSelector
+      // 与截断按钮相同：assistant-step 的 finalNode.seq 才是 durable 的 surface 节点 seq。
+      const seq = useSnap((snapshot) => {
+        if (snapshot === null || snapshot === undefined || messageId === undefined) return undefined
+        for (const node of snapshot.nodes.values()) {
+          if (node?.kind !== 'assistant-step') continue
+          const finalNode = node.data?.finalNode
+          if (finalNode?.messageId === messageId && typeof finalNode.seq === 'number') return finalNode.seq
+        }
+        return undefined
+      })
       const [confirming, setConfirming] = React.useState(false)
       const [busy, setBusy] = React.useState(false)
       const [error, setError] = React.useState(undefined)
 
-      const available = typeof sessionId === 'string' && typeof runCarry === 'function'
+      const available = typeof seq === 'number' && typeof sessionId === 'string' && typeof runCarry === 'function'
       const cancel = React.useCallback(() => {
         if (busy) return
         setConfirming(false)
@@ -222,7 +233,7 @@ window.__ModuleLoader__.load({
         setBusy(true)
         setError(undefined)
         Promise.resolve()
-          .then(() => runCarry(sessionId))
+          .then(() => runCarry(sessionId, seq))
           .then((outcome) => {
             setConfirming(false)
             setError(undefined)
@@ -230,7 +241,7 @@ window.__ModuleLoader__.load({
           })
           .catch((cause) => { setError(cause instanceof Error ? cause.message : String(cause)) })
           .finally(() => { setBusy(false) })
-      }, [busy, runCarry, sessionId])
+      }, [busy, runCarry, sessionId, seq])
 
       if (!available) return null
 
@@ -238,7 +249,7 @@ window.__ModuleLoader__.load({
         E('button', {
           type: 'button',
           className: 'dsh-truncate-action',
-          title: '把当前保留的对话复制为一个新会话，作为新会话的开头',
+          title: '保留到这条回答为止，把当前保留的对话复制为一个新会话',
           'aria-label': '延续重组',
           'data-dsh-truncate': 'carry',
           onClick: () => { setConfirming(true) },
@@ -250,7 +261,7 @@ window.__ModuleLoader__.load({
               busy,
               error,
               title: '延续重组',
-              body: '点击“确定”将把当前上下文中保留的对话复制为一个新会话，并自动打开它。',
+              body: '点击“确定”将把当前上下文中保留到这条回答为止的对话复制为一个新会话，并自动打开它。这条回答之后的内容不会带过去。',
               hint: '原会话保持不变；新会话不会带上旧的系统提示词、用户提示词或截断标记，它们由新会话自行重新注入。当前回合进行中时请等它结束。',
               busyLabel: '延续重组中…',
             })
@@ -647,12 +658,15 @@ window.__ModuleLoader__.load({
       }
 
       /**
-       * 执行 `/carry`；成功后把界面切到新会话，自动切换失败时在结果文本里注明。
+       * 执行 `/carry`；传了 seq 时保留到该 surface 节点为止（`/carry --to <seq>`）。
+       * 成功后把界面切到新会话，自动切换失败时在结果文本里注明。
        * @param {string} sessionId 源会话 id
+       * @param {number | undefined} seq 截止位置的 surface 节点 seq（不含时复制全部保留段）
        * @returns {Promise<unknown>} 命令结果
        */
-      const runCarry = async (sessionId) => {
-        const outcome = await executeCommand(sessionId, '/carry')
+      const runCarry = async (sessionId, seq) => {
+        const commandLine = seq === undefined ? '/carry' : `/carry --to ${seq}`
+        const outcome = await executeCommand(sessionId, commandLine)
         const text = typeof outcome?.text === 'string' ? outcome.text : ''
         const match = CARRY_SESSION_ID.exec(text)
         if (match === null) return outcome
