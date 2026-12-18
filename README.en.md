@@ -139,7 +139,7 @@ Published on npm, so install it directly:
 dsh plugin --profile <profile> add dsh-session-excerpt
 ```
 
-> For the first 24 hours after a release, pnpm skips a version that is too new and resolves nothing. Name the version instead: `dsh plugin --profile <profile> add dsh-session-excerpt@0.2.0`.
+> For the first 24 hours after a release, pnpm skips a version that is too new and resolves nothing. Name the version instead: `dsh plugin --profile <profile> add dsh-session-excerpt@0.3.0`.
 
 Then enable the row on the Plugins page and restart DeepSeek Harness — the client half is a browser module, so refresh the page once too.
 
@@ -153,7 +153,7 @@ dsh plugin --profile <profile> add link:/absolute/path/to/dsh-session-excerpt
 
 That command just forwards the dependency to pnpm. **Sitting in `node_modules` does not make DSH load it** — what actually decides is `dsh.profile.bundles` in the profile's `package.json`; without that entry the plugin silently never loads and nothing is reported. So afterwards, enable the `dsh-session-excerpt` row on the Plugins page.
 
-Requires DSH **0.2.2-rc.5 or newer, below 0.4.0** (0.3.0-rc.2 is supported and tested). Outside that range DSH skips the plugin with a diagnostic instead of running it incompatibly.
+Requires DSH **0.2.2-rc.5 or newer, below 0.4.0** (0.3.0-rc.4 is tested). Outside that range DSH skips the plugin with a diagnostic instead of running it incompatibly.
 
 Once configured, **restart DeepSeek Harness**. The client half is a browser module, so refresh the page once as well.
 

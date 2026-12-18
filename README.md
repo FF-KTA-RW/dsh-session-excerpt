@@ -139,7 +139,7 @@
 dsh plugin --profile <profile> add dsh-session-excerpt
 ```
 
-> 发布 24 小时内，pnpm 会跳过「太新」的版本而解析不到包。此时写明版本号即可：`dsh plugin --profile <profile> add dsh-session-excerpt@0.2.0`。
+> 发布 24 小时内，pnpm 会跳过「太新」的版本而解析不到包。此时写明版本号即可：`dsh plugin --profile <profile> add dsh-session-excerpt@0.3.0`。
 
 装完到「插件」页启用这一行，然后重启 DeepSeek Harness——客户端半侧是浏览器模块，还需刷新一次页面。
 
@@ -153,7 +153,7 @@ dsh plugin --profile <profile> add link:/absolute/path/to/dsh-session-excerpt
 
 这条命令只是把这行依赖转发给 pnpm。**仅装到 `node_modules` 并不会让 DSH 加载它**——真正决定加载的是 profile `package.json` 里的 `dsh.profile.bundles`，缺这一项时插件会静默不加载且没有任何报错。所以执行完还要到「插件」页把 `dsh-session-excerpt` 这一行启用。
 
-要求 DSH **0.2.2-rc.5 及以上、0.4.0 以下**（0.3.0-rc.2 已支持并实测）。运行时版本不在此范围时，DSH 会跳过本插件并给出诊断，而不是带着不兼容运行。
+要求 DSH **0.2.2-rc.5 及以上、0.4.0 以下**（0.3.0-rc.4 已实测）。运行时版本不在此范围时，DSH 会跳过本插件并给出诊断，而不是带着不兼容运行。
 
 配好后**重启 DeepSeek Harness**；客户端半侧是浏览器模块，还需刷新一次页面。
 
