@@ -617,12 +617,21 @@ window.__ModuleLoader__.load({
       const CARRY_SESSION_ID = /session-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/u
 
       /**
-       * 客户端会话列表刷新有延迟，`uiWorkspace.openSession` 对尚未进入列表的 id
-       * 会抛 `sessions.retain: unknown session`，因此重试到成功或超时。
+       * 新会话由宿主直接落盘并挂进工作区，客户端不会主动重拉会话列表；不刷新时
+       * `uiWorkspace.openSession` 对不在列表里的 id 会抛 `sessions.retain: unknown session`。
+       * 因此先 `sessions.refresh()` 重拉一次，再重试打开直到成功或超时。
        * @param {string} newId 新会话 id
        * @returns {Promise<boolean>} 是否已切过去
        */
       const openCarrySession = async (newId) => {
+        const sessions = resolve('sessions')
+        if (sessions !== undefined && typeof sessions.refresh === 'function') {
+          try {
+            await sessions.refresh()
+          } catch {
+            // 刷新失败仍让下面的打开重试兜底（宿主可能已把会话推入列表）。
+          }
+        }
         const uiWorkspace = resolve('uiWorkspace')
         if (uiWorkspace === undefined || typeof uiWorkspace.openSession !== 'function') return false
         const deadline = Date.now() + 6000
@@ -653,6 +662,17 @@ window.__ModuleLoader__.load({
       }
 
       const runFloor = (sessionId, args) => runCommand(sessionId, args)
+
+      // 手敲 /carry 走客户端命令服务，没有按钮回调的自动切换；命令成功后这里
+      // 重拉一次会话列表，新会话才会出现在侧栏（当前视图保持不变）。
+      ctx.effect(() => ctx.on('command/executed', (_sessionId, name, result) => {
+        if (name !== 'carry' || result?.kind !== 'success') return
+        const text = typeof result?.text === 'string' ? result.text : ''
+        if (!CARRY_SESSION_ID.test(text)) return
+        const sessions = resolve('sessions')
+        if (sessions === undefined || typeof sessions.refresh !== 'function') return
+        void Promise.resolve(sessions.refresh()).catch(() => {})
+      }), `${NS}: refresh session list after /carry`)
 
       ctx.effect(() => slots.inject('conversation.chat.assistant-actions', () => slots.register({
         name: 'conversation.chat.assistant-actions',
