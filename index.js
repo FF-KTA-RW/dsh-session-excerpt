@@ -9,6 +9,8 @@
  * 因此本文件在 DSH 之外（例如纯 Node 跑单测）也能被加载。
  */
 
+import { randomUUID } from 'node:crypto'
+import { buildCarrySeed, carryTitle } from './carry.js'
 import {
   EXCERPT_USAGE,
   parseExcerptArgs,
@@ -52,6 +54,12 @@ export const inject = ['commands']
 const EXCERPT_DESCRIPTIONS = {
   zh: '在不删除会话历史记录的情况下，截断较旧的对话上下文',
   en: 'Truncate older conversation context without deleting session history',
+}
+
+/** `/carry` 的描述文案，按语言取。 */
+const CARRY_DESCRIPTIONS = {
+  zh: '延续重组：把当前保留的上下文复制为新会话',
+  en: 'Carry: copy the retained context into a new session',
 }
 
 /** schemastery 是可选依赖：解析不到时不导出 Config，插件仍可运行。 */
@@ -427,6 +435,112 @@ async function runExcerpt(ctx, invocation) {
 }
 
 /**
+ * 取日志里最后一次设置的会话标题。
+ * @param {readonly any[]} events 会话事件（下标即 seq）
+ * @returns {string | undefined} 标题
+ */
+function latestSessionTitle(events) {
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const event = events[i]
+    if (event?.type === 'session/title' && typeof event.data?.title === 'string' && event.data.title.trim() !== '') {
+      return event.data.title
+    }
+  }
+  return undefined
+}
+
+/**
+ * 执行一次 `/carry`（延续重组）：把当前保留的上下文复制到一个新会话并挂进当前工作区。
+ *
+ * 不修改源会话。新会话的创建顺序与 dsh-deepseek-chat-import 的 writeSession 相同
+ * （sessionData.create → agents.createFromData(mode:'create') → dispose → workspace.attachSession）。
+ * @param {object} ctx Cordis 上下文
+ * @param {{ agent: object, rawInput?: string }} invocation 命令调用
+ * @returns {Promise<{ kind: 'success'|'error', text: string }>} 结果
+ */
+async function runCarry(ctx, invocation) {
+  const session = invocation?.agent?.session
+  if (session === undefined) return { kind: 'error', text: '找不到当前会话。' }
+  if (typeof invocation.rawInput === 'string' && invocation.rawInput.trim() !== '') {
+    return { kind: 'error', text: '用法：/carry（不接受参数）。' }
+  }
+  if (findOpenTurn(session) !== null) {
+    return { kind: 'error', text: '当前回合仍在进行，请等它结束后再延续重组。' }
+  }
+  if (isCompactionLocked(session)) {
+    return { kind: 'error', text: '已有压缩正在进行，请稍后再试。' }
+  }
+
+  const header = session.header
+  if (header === undefined || header === null || typeof header.cwd !== 'string') {
+    return { kind: 'error', text: '当前会话缺少 header/cwd，无法创建新会话。' }
+  }
+
+  const events = collectEvents(session)
+  let built
+  try {
+    built = buildCarrySeed({
+      nodes: session.surface.nodes,
+      events,
+      sourceSessionId: header.id,
+      title: carryTitle(latestSessionTitle(events)),
+    })
+  } catch (error) {
+    return { kind: 'error', text: describeError(error) }
+  }
+
+  const get = name => (typeof ctx.get === 'function' ? ctx.get(name) : undefined)
+  const sessionData = get('sessionData')
+  const agents = get('agents')
+  const workspaceRegistry = get('workspaceRegistry')
+  if (typeof sessionData?.create !== 'function'
+    || typeof agents?.createFromData !== 'function'
+    || typeof workspaceRegistry?.list !== 'function') {
+    return { kind: 'error', text: '当前 DSH 版本不支持延续重组：缺少 sessionData / agents / workspaceRegistry 服务。' }
+  }
+
+  const workspaces = workspaceRegistry.list()
+  const sourceWorkspace = workspaces.find(ws => Array.isArray(ws.sessionIds) && ws.sessionIds.includes(header.id))
+    ?? workspaces.find(ws => ws.path === header.cwd)
+  if (sourceWorkspace === undefined || typeof sourceWorkspace.attachSession !== 'function') {
+    return { kind: 'error', text: '找不到当前会话所属的工作区，无法把新会话加入侧边栏。' }
+  }
+
+  const newId = `session-${randomUUID()}`
+  const newHeader = {
+    version: header.version,
+    id: newId,
+    createdAt: Date.now(),
+    cwd: header.cwd,
+    isSeeded: false,
+  }
+  if (typeof header.agentPreset === 'string') newHeader.agentPreset = header.agentPreset
+
+  let handle
+  try {
+    const data = await sessionData.create(newHeader, { seed: built.events })
+    handle = await agents.createFromData(data, { mode: 'create' })
+  } catch (error) {
+    return { kind: 'error', text: `延续重组失败：${describeError(error)}` }
+  }
+  try {
+    await handle.dispose()
+  } catch (error) {
+    return { kind: 'error', text: `新会话 ${newId} 已写入，但清理临时 Agent 失败：${describeError(error)}` }
+  }
+  try {
+    await sourceWorkspace.attachSession(newId)
+  } catch (error) {
+    return { kind: 'error', text: `新会话 ${newId} 已创建，但未能加入工作区侧边栏：${describeError(error)}` }
+  }
+
+  let text = `已延续重组为新会话 ${newId}（保留 ${built.kept} 条消息，${built.turns} 个回合`
+  if (built.dropped > 0) text += `，丢弃 ${built.dropped} 条不完整片段`
+  text += '）。'
+  return { kind: 'success', text }
+}
+
+/**
  * 取系统提示词在 surface 上的下标。
  * @param {readonly number[]} nodes surface 节点 seq
  * @param {(seq: number) => ({ type?: string } | undefined)} eventAt 按 seq 读事件
@@ -518,6 +632,13 @@ export function apply(ctx, rawConfig) {
     handler: invocation => runExcerpt(ctx, invocation),
   })
 
+  ctx.commands.register({
+    definitionId: 'dsh-session-excerpt/carry',
+    name: 'carry',
+    description: CARRY_DESCRIPTIONS[language],
+    handler: invocation => runCarry(ctx, invocation),
+  })
+
   const registerRecallTool = (targetCtx) => {
     const tools = targetCtx?.tools !== undefined && typeof targetCtx.tools.register === 'function'
       ? targetCtx.tools
@@ -598,4 +719,4 @@ export function apply(ctx, rawConfig) {
   }
 }
 
-export { EXCERPT_USAGE }
+export { EXCERPT_USAGE, runCarry }

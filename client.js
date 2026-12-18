@@ -90,7 +90,13 @@ window.__ModuleLoader__.load({
      * 确认弹窗（可选 portal）。
      * @param {object} props
      */
-    function ConfirmDialog({ onConfirm, onCancel, busy, error }) {
+    function ConfirmDialog({
+      onConfirm, onCancel, busy, error,
+      title = '会话截断',
+      body = '点击“确定”将截断本条及之前的对话内容。',
+      hint = '历史记录仍会保留在本地，只是不再进入模型上下文，需要时可让 AI 查回。',
+      busyLabel = '截断中…',
+    }) {
       React.useEffect(() => {
         const onKeyDown = (event) => {
           if (event.key === 'Escape') onCancel()
@@ -104,12 +110,12 @@ window.__ModuleLoader__.load({
         className: 'dsh-truncate-dialog',
         role: 'dialog',
         'aria-modal': 'true',
-        'aria-label': '会话截断确认',
+        'aria-label': title,
         onClick: stop,
       },
-      E('div', { className: 'dsh-truncate-dialog-title' }, '会话截断'),
-      E('p', { className: 'dsh-truncate-dialog-body' }, '点击“确定”将截断本条及之前的对话内容。'),
-      E('p', { className: 'dsh-truncate-dialog-hint' }, '历史记录仍会保留在本地，只是不再进入模型上下文，需要时可让 AI 查回。'),
+      E('div', { className: 'dsh-truncate-dialog-title' }, title),
+      E('p', { className: 'dsh-truncate-dialog-body' }, body),
+      E('p', { className: 'dsh-truncate-dialog-hint' }, hint),
       error === undefined || error === null
         ? null
         : E('p', { className: 'dsh-truncate-dialog-error', role: 'alert' }, String(error)),
@@ -120,7 +126,7 @@ window.__ModuleLoader__.load({
           className: 'dsh-truncate-btn dsh-truncate-btn-primary',
           onClick: onConfirm,
           disabled: busy,
-        }, busy ? '截断中…' : '确定')))
+        }, busy ? busyLabel : '确定')))
 
       const overlay = E('div', { className: 'dsh-truncate-overlay', onClick: onCancel }, dialog)
       if (createPortal === undefined || typeof document === 'undefined') return overlay
@@ -190,6 +196,65 @@ window.__ModuleLoader__.load({
           : error === undefined
             ? null
             : E('span', { className: 'dsh-truncate-error', role: 'alert' }, String(error)))
+    }
+
+    /**
+     * 「延续重组」按钮：把当前保留的上下文复制为新会话并打开。
+     *
+     * 入口按需求放在每轮已完成回答的操作行；实际动作由宿主 `/carry` 完成。
+     * 成功后 runCarry（apply 内注入）会负责把界面切到新会话，并在失败时降级说明。
+     * @param {object} props 槽位 props
+     */
+    function CarryAction(props) {
+      const { sessionId, runCarry } = props
+      const [confirming, setConfirming] = React.useState(false)
+      const [busy, setBusy] = React.useState(false)
+      const [error, setError] = React.useState(undefined)
+
+      const available = typeof sessionId === 'string' && typeof runCarry === 'function'
+      const cancel = React.useCallback(() => {
+        if (busy) return
+        setConfirming(false)
+        setError(undefined)
+      }, [busy])
+      const confirm = React.useCallback(() => {
+        if (busy) return
+        setBusy(true)
+        setError(undefined)
+        Promise.resolve()
+          .then(() => runCarry(sessionId))
+          .then((outcome) => {
+            setConfirming(false)
+            setError(undefined)
+            showToast(typeof outcome?.text === 'string' ? outcome.text : '已延续重组')
+          })
+          .catch((cause) => { setError(cause instanceof Error ? cause.message : String(cause)) })
+          .finally(() => { setBusy(false) })
+      }, [busy, runCarry, sessionId])
+
+      if (!available) return null
+
+      return E(React.Fragment, null,
+        E('button', {
+          type: 'button',
+          className: 'dsh-truncate-action',
+          title: '把当前保留的对话复制为一个新会话，作为新会话的开头',
+          'aria-label': '延续重组',
+          'data-dsh-truncate': 'carry',
+          onClick: () => { setConfirming(true) },
+        }, '延续重组'),
+        confirming
+          ? E(ConfirmDialog, {
+              onConfirm: confirm,
+              onCancel: cancel,
+              busy,
+              error,
+              title: '延续重组',
+              body: '点击“确定”将把当前上下文中保留的对话复制为一个新会话，并自动打开它。',
+              hint: '原会话保持不变；新会话不会带上旧的系统提示词、用户提示词或截断标记，它们由新会话自行重新注入。当前回合进行中时请等它结束。',
+              busyLabel: '延续重组中…',
+            })
+          : null)
     }
 
     // ── 上限状态：客户端镜像 ─────────────────────────────────────
@@ -439,7 +504,8 @@ window.__ModuleLoader__.load({
     function ExcerptActions(props) {
       return E(React.Fragment, null,
         E(FloorAction, props),
-        E(TruncateAction, props))
+        E(TruncateAction, props),
+        E(CarryAction, props))
     }
 
     /**
@@ -521,8 +587,14 @@ window.__ModuleLoader__.load({
        * @param {string} args 命令参数（形如 `--anchor 42` 或 `--anchor none`）
        * @returns {Promise<unknown>}
        */
-      const runCommand = async (sessionId, args) => {
-        const result = await ctx.remote.commands.execute(sessionId, `/excerpt ${args}`, [])
+      /**
+       * 执行任意斜杠命令并归一化结果；ok:false 与 kind:error 都抛错。
+       * @param {string} sessionId 命令落到的会话 id
+       * @param {string} commandLine 完整命令行（如 `/excerpt --upto 42` 或 `/carry`）
+       * @returns {Promise<unknown>} 归一化后的命令结果（含 kind/text）
+       */
+      const executeCommand = async (sessionId, commandLine) => {
+        const result = await ctx.remote.commands.execute(sessionId, commandLine, [])
         if (result !== undefined && result !== null && result.ok === false) {
           const code = result.error?.code ?? 'unknown'
           const message = result.error?.message ?? '命令执行失败'
@@ -539,13 +611,54 @@ window.__ModuleLoader__.load({
         return outcome ?? settled
       }
 
+      const runCommand = (sessionId, args) => executeCommand(sessionId, `/excerpt ${args}`)
+
+      /** 宿主命令文本里的新会话 id（session-<uuid>）。 */
+      const CARRY_SESSION_ID = /session-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/u
+
+      /**
+       * 客户端会话列表刷新有延迟，`uiWorkspace.openSession` 对尚未进入列表的 id
+       * 会抛 `sessions.retain: unknown session`，因此重试到成功或超时。
+       * @param {string} newId 新会话 id
+       * @returns {Promise<boolean>} 是否已切过去
+       */
+      const openCarrySession = async (newId) => {
+        const uiWorkspace = resolve('uiWorkspace')
+        if (uiWorkspace === undefined || typeof uiWorkspace.openSession !== 'function') return false
+        const deadline = Date.now() + 6000
+        for (;;) {
+          try {
+            uiWorkspace.openSession(newId)
+            return true
+          } catch {
+            if (Date.now() >= deadline) return false
+            await new Promise(done => globalThis.setTimeout(done, 120))
+          }
+        }
+      }
+
+      /**
+       * 执行 `/carry`；成功后把界面切到新会话，自动切换失败时在结果文本里注明。
+       * @param {string} sessionId 源会话 id
+       * @returns {Promise<unknown>} 命令结果
+       */
+      const runCarry = async (sessionId) => {
+        const outcome = await executeCommand(sessionId, '/carry')
+        const text = typeof outcome?.text === 'string' ? outcome.text : ''
+        const match = CARRY_SESSION_ID.exec(text)
+        if (match === null) return outcome
+        const opened = await openCarrySession(match[0])
+        if (opened) return outcome
+        return { ...outcome, text: `${text}（未能自动切换，请从侧边栏打开新会话）` }
+      }
+
       const runFloor = (sessionId, args) => runCommand(sessionId, args)
 
       ctx.effect(() => slots.inject('conversation.chat.assistant-actions', () => slots.register({
         name: 'conversation.chat.assistant-actions',
         id: `${NS}.action`,
         order: 60,
-        inject: () => ({ runExcerpt, runFloor }),
+        inject: () => ({ runExcerpt, runFloor, runCarry }),
       }, ExcerptActions)), `${NS}: assistant action`)
 
       ctx.effect(() => slots.inject('shell.overlay', () => slots.register({

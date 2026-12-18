@@ -97,9 +97,14 @@ function seededSession() {
   const { ctx, commands, tools } = fakeCtx()
   apply(ctx, {})
 
-  assert.equal(commands.length, 1, '应注册一个命令')
-  assert.equal(commands[0].name, 'excerpt', '命令名必须是 excerpt')
+  assert.equal(commands.length, 2, '应注册 excerpt 与 carry 两个命令')
+  assert.equal(commands[0].name, 'excerpt', '第一个命令名必须是 excerpt')
   assert.ok(typeof commands[0].description === 'string' && commands[0].description.length > 0)
+  const carryCommand = commands.find(command => command.name === 'carry')
+  assert.ok(carryCommand !== undefined, '必须注册 carry 命令')
+  assert.equal(carryCommand.definitionId, 'dsh-session-excerpt/carry')
+  assert.ok(typeof carryCommand.description === 'string' && carryCommand.description.length > 0)
+  assert.equal(typeof carryCommand.handler, 'function')
 
   assert.equal(tools.length, 1, '应注册一个找回工具')
   assert.equal(tools[0].name, 'session_excerpt_recall')

@@ -146,4 +146,28 @@ const codeOnly = source.split(/\r?\n/u).filter(line => !/^\s*(\*|\/\/|\/\*)/u.te
   assert.equal(source.includes('FLOOR_OPTIONS'), false, '三档菜单已被开关 + 锚点取代')
 }
 
+// ── 延续重组 ──────────────────────────────────────────────────────────
+{
+  assert.ok(source.includes('延续重组'), '必须提供延续重组按钮')
+  assert.ok(source.includes("'data-dsh-truncate': 'carry'"), '按钮挂 carry 标记')
+  assert.ok(source.includes('function CarryAction'), '按钮是每轮操作行的第三个组件')
+  assert.ok(source.includes('E(CarryAction, props)'), '操作行必须渲染延续重组按钮')
+  assert.ok(source.includes('runCarry'), '必须走宿主命令而不是客户端复制')
+  assert.ok(source.includes("executeCommand(sessionId, '/carry')"), 'carry 指令通过远程命令执行')
+  assert.ok(source.includes("executeCommand(sessionId, `/excerpt ${args}`)"), 'excerpt 仍走统一的命令执行器')
+  assert.ok(source.includes('ctx.remote.commands.execute('), '所有命令都经注入守卫的 remote.commands 执行')
+  assert.ok(source.includes('openSession'), '成功后要切到新会话')
+  assert.ok(source.includes('uiWorkspace'), '使用客户端的 uiWorkspace 服务打开会话')
+  assert.ok(source.includes('未能自动切换，请从侧边栏打开新会话'), '自动打开失败要有降级说明')
+  assert.ok(source.includes('CARRY_SESSION_ID'), '从命令文本里提取新会话 id')
+  assert.ok(source.includes('inject: () => ({ runExcerpt, runFloor, runCarry })'), '按钮所需执行器经槽位注入')
+  assert.ok(source.includes("title = '会话截断'"), '确认框参数化后默认仍是截断文案')
+  assert.ok(source.includes('点击“确定”将把当前上下文中保留的对话复制为一个新会话'), '确认框要说明动作')
+  // 组件定义在 apply 之外，不能直接引用 ctx
+  {
+    const between = source.slice(source.indexOf('function CarryAction'), source.indexOf('function apply(ctx)'))
+    assert.equal(/\bctx\./.test(between), false, 'CarryAction 内不得直接引用 ctx')
+  }
+}
+
 console.log('client-static.test.mjs: OK')

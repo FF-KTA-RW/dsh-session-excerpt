@@ -1,6 +1,6 @@
 {
   "name": "dsh-session-excerpt",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Truncate older conversation context from the model without deleting session history, with an on-demand recall tool.",
   "type": "module",
   "license": "MIT",
@@ -34,6 +34,7 @@
   },
   "files": [
     "index.js",
+    "carry.js",
     "range.js",
     "truncate.js",
     "floor.js",
@@ -78,6 +79,6 @@
     }
   },
   "scripts": {
-    "test": "node --check index.js && node --check range.js && node --check truncate.js && node --check recall.js && node --check marker.js && node --check client.js && node --check floor.js && node --check merge.js && node --check diff.js && node test/marker.test.mjs && node test/floor.test.mjs && node test/merge.test.mjs && node test/diff.test.mjs && node test/range.test.mjs && node test/truncate.test.mjs && node test/recall.test.mjs && node test/host.test.mjs && node test/client-static.test.mjs"
+    "test": "node --check index.js && node --check carry.js && node --check range.js && node --check truncate.js && node --check recall.js && node --check marker.js && node --check client.js && node --check floor.js && node --check merge.js && node --check diff.js && node test/marker.test.mjs && node test/floor.test.mjs && node test/merge.test.mjs && node test/diff.test.mjs && node test/range.test.mjs && node test/truncate.test.mjs && node test/recall.test.mjs && node test/carry.test.mjs && node test/host.test.mjs && node test/client-static.test.mjs"
   }
 }
