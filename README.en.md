@@ -2,18 +2,18 @@
 
 [简体中文](./README.md) | **English**
 
-**[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) plugin: move older conversation out of the model's visible context to save tokens, while the session history stays intact and the removed content can be read back on demand.**
+**[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) plugin: keep only what the model needs through on-demand excerpting, moving non-essential content out of the model-visible context to avoid the higher cost and attention drift of an overly long context while retaining the context that matters. Removed context stays in the local session and can be recalled with a tool whenever needed.**
 
-Context grows with the conversation, so every turn resends the history before it. DSH's built-in `/compact` replaces old content with a summary, which is lossy. This plugin takes a different route: **it only removes content from the model-visible surface — not a single byte is deleted from the log.** Sessions can still be forked, resumed, replayed and exported, and the model can read the original text back through a tool when it actually needs it.
+Excerpting always keeps the system prompt and, by default, also keeps the user instructions (AGENTS.md / CLAUDE.md; this can be turned off) to protect the input cache. If the beginning of a conversation holds important information (such as tools, environment details or user requirements), set the truncation floor (anchor) to keep that context and the input cache intact.
 
 ## Features
 
-- **Nothing is deleted**: truncation only changes what the model sees. The log stays append-only and fully replayable.
-- **Two entry points**: the `/excerpt` command, or the "✂ Truncate" button under any finished answer. Both run the same host implementation.
-- **Precise marker**: the host renders a separator row at the cut; each truncation also raises a toast stating how many items and roughly how many tokens were cut.
-- **Recall on demand**: the `session_excerpt_recall` tool offers a status listing, keyword search, time ranges and neighbour expansion. Nothing is read unless asked, so it costs tokens only when used.
+- **History is never deleted**: truncation only changes what the model sees. The local session content stays unchanged and can be fully replayed.
+- **Two kinds of entry points**: the `/excerpt` and `/carry` slash commands, or the "Set floor", "Truncate" and "Carry" buttons under each completed answer.
+- **Truncation notice**: every successful truncation leaves a visible "✂ 上下文已截断" notice in the chat stating how many items and roughly how many tokens were cut and whether the latest instructions were kept; when truncation is triggered from the Truncate button, a toast also reports the result at the top.
+- **Recall on demand**: the `session_excerpt_recall` tool offers a status listing, keyword search, time ranges and neighbour expansion.
 - **Stays off the boundaries**: endpoints automatically skip the system prompt and fall back to cuts that never split a tool call.
-- **Carry**: `/carry` or the "Carry" button under each finished answer copies the currently retained context into a new session and opens it — the reverse of a branch (it keeps the lower half), leaving the original session untouched. Each answer's button uses that answer as its cutoff, copying only up to and including it; `/carry` with no arguments copies the whole currently retained context, and `/carry --to <seq>` names a cutoff node explicitly.
+- **Carry**: `/carry` or the "Carry" button（延续重组）under each finished answer copies the currently retained context into a new session and opens it — the reverse of a branch (it keeps the lower half), leaving the original session untouched. Each answer's button uses that answer as its cutoff, copying only up to and including it; `/carry` with no arguments copies the whole currently retained context, and `/carry --to <seq>` names a cutoff node explicitly.
 
 ## Usage
 
@@ -24,7 +24,7 @@ Context grows with the conversation, so every turn resends the history before it
 /excerpt --upto <seq>             truncate up to a specific surface node, inclusive
 /excerpt --anchor <seq>           set an anchor: keep up to this message
 /excerpt --anchor none            clear the anchor
-/excerpt --keep-prompt on|off     whether to merge and keep the workspace instructions (default on)
+/excerpt --keep-prompt on|off     whether to merge and keep the user instructions (default on)
 /carry                           carry: copy the currently retained context into a new session
 /carry --to <seq>                carry: keep only up to the given surface node (inclusive)
 ```
@@ -33,15 +33,15 @@ Context grows with the conversation, so every turn resends the history before it
 
 The floor is made of two independent settings: a **keep user instructions** switch and an optional **anchor**. The system prompt is always kept and has no switch.
 
+**The anchor: keep up to a message.** Click "⌅ Set floor" under any finished answer to pin the boundary there; click again to clear it. Setting an anchor validates on the spot — pointing at a message that is no longer in context fails immediately instead of at truncation time.
+
 | Setting | What truncation does |
 |---|---|
 | switch on, no anchor | truncate after the system prompt — keep the system prompt and the merged user instructions, clear the rest of the conversation |
 | switch on, with an anchor | leave the head untouched and truncate after the anchor |
 | switch off | no merge, no instructions kept; whatever is cut gets re-injected by the host next turn |
 
-**The switch: keep user instructions** (on by default). When an instruction file changes, `dsh-agent-instructions` appends the **complete new content** and the old copy stays in context. With the switch on, the plugin merges the injections of each file into one up-to-date copy: with no anchor it writes the merged copy back to the baseline (the kept prefix is only the system prompt plus instructions, so the cache cost is negligible); with an anchor the head is untouched and the difference from the baseline is appended after the checkpoint. If merging is not possible it says so in the result.
-
-**The anchor: keep up to a message.** Click "⌅ Set floor" under any finished answer to pin the boundary there; click again to clear it. Setting an anchor validates on the spot — pointing at a message that is no longer in context fails immediately instead of at truncation time.
+**The switch: keep user instructions** (on by default). When AGENTS.md / CLAUDE.md changes, `dsh-agent-instructions` appends the **complete new content** and the old copy stays in context. With the switch on, the plugin merges the injections of each file into one up-to-date copy: with no anchor it writes the merged copy back to the baseline (the kept prefix is only the system prompt plus instructions, so the cache cost is negligible); with an anchor the head is untouched and the difference from the baseline is appended after the checkpoint (the cache prefix before the anchor is fully hit). If merging fails, it handles the failure conservatively and says so in the result.
 
 Setting a floor does **not** truncate; it only writes a `plugin:session-excerpt/floor` log record that survives restart, fork and resume and takes no model context.
 
@@ -49,22 +49,22 @@ Setting a floor does **not** truncate; it only writes a `plugin:session-excerpt/
 
 ### Button and header controls
 
-- Under every finished answer: "⌅ Set floor" (shown as "⌅ Floor set" once chosen), "✂ Truncate" and "Carry" (延续重组).
-- At the top of the session page: the "Keep user instructions" switch and "⇥ Jump to floor" (hover shows the turn, click scrolls there).
-- Truncating, setting a floor and clearing it each show a toast at the top for about 8 seconds.
+- Under every finished answer: "⌅ Set floor" (shown as "⌅ Floor set" once chosen), "✂ Truncate" and "Carry".
+- At the top of the session page: the "User instructions: keep / don't keep" switch and "⇥ Jump to floor" (hover shows the turn, click scrolls there).
+- After a button-triggered action succeeds (truncate, carry, or set/clear the floor), a toast at the top reports the result for about 8 seconds. Slash commands typed by hand and the header's "User instructions" switch do not raise this toast; they leave a command result row in the chat instead (a successful truncation row is the "✂ 上下文已截断" notice).
 - Buttons dim and sink while pressed and go semi-transparent while a command runs.
 
 ### Carry
 
 Copies the part that is **still retained in the model-visible context** into a new session as its opening, then opens the new session (the reverse of a branch, which keeps the upper half). The original session is never modified.
 
-- **Cutoff position**: the "延续重组" button under an answer uses that answer as its cutoff — only the retained dialogue up to and including that answer is copied; anything after it is left behind. `/carry` with no arguments still copies the whole currently retained context; `/carry --to <seq>` explicitly names the cutoff surface node (seq is the visible-context node number, not a round number; `/excerpt --upto` cuts through a node, while `--to` keeps through it). Choosing a cutoff only affects this copy: the original session is not truncated, and no floor or checkpoint is written. If the cutoff splits a tool call, everything that can be kept is kept; invalid call blocks / orphan results across the cutoff are dropped and counted in the success text.
+- **Cutoff position**: the "Carry" button under an answer uses that answer as its cutoff — only the retained dialogue up to and including that answer is copied; anything after it is left behind. `/carry` with no arguments still copies the whole currently retained context; `/carry --to <seq>` explicitly names the cutoff surface node (seq is the visible-context node number, not a round number; `/excerpt --upto` cuts through a node, while `--to` keeps through it). Choosing a cutoff only affects this copy: the original session is not truncated, and no floor or checkpoint is written. If the cutoff splits a tool call, everything that can be kept is kept; invalid call blocks / orphan results across the cutoff are dropped and counted in the success text.
 - **What is copied**: real user prompts, assistant replies (thinking, text and tool-call blocks) and tool results. Tool calls are re-paired by `callId`; fragments without a complete pair are dropped and counted in the result (e.g. "丢弃 2 条不完整片段").
-- **What is not copied**: system prompts, user instructions (AGENTS.md and friends), injected reminders such as time, skill catalogs or runtime context, and truncation checkpoints. The new session injects its own, so it continues cleanly from the retained part instead of carrying stale reminders.
+- **What is not copied**: system prompts, user instructions (AGENTS.md and friends), injected messages such as time, skill catalogs or runtime reminders, and truncation checkpoints. The new session injects its own, so it continues cleanly from the retained part instead of carrying stale reminders.
 - **Title and origin**: the new title is "original title（延续重组）"; a `plugin:session-excerpt/carry` record at the end of the new log keeps the source session id (never enters the model context). Message ids and tool-call ids are freshly generated; attachment references reuse the global attachment store, so images and files still resolve.
-- **Entry and confirmation**: the "延续重组" button under each finished answer opens a confirmation dialog that states the cutoff ("up to this answer"), then creates the session and switches to it automatically. The `/carry` slash command (with no `--to`, it copies the whole retained context) runs directly without a dialog; typed by hand it cannot switch the client layout, so the new session appears in the sidebar instead.
+- **Entry and confirmation**: the "Carry" button under each finished answer opens a confirmation dialog that states the cutoff ("up to this answer"), then creates the session and switches to it automatically. The `/carry` slash command (with no `--to`, it copies the whole retained context) runs directly without a dialog; typed by hand it cannot switch the client layout, so the new session appears in the sidebar, and you can open it from there.
 - **Preconditions**: only when the current turn is idle and no compaction lock is held. If there is no dialogue to carry (only system prompt, injections or checkpoints) or every fragment is incomplete, the command fails with a clear error and creates nothing.
-- **Version**: creation uses the host's 0.3.0-rc.4 `sessionData` / `agents` / `workspaceRegistry` services. On older hosts lacking them, `/carry` reports that it is unsupported instead of failing silently; other features are unaffected.
+- **Version**: carry relies on the host's `sessionData`, `agents.createFromData` and `workspaceRegistry`; it has been tested on DSH 0.3.0-rc.4. On older hosts that lack these services or methods (for example 0.2.2-rc.5 has neither `sessionData` nor `agents.createFromData`), `/carry` returns an explicit unsupported-version message; other features are unaffected.
 
 ### Reading back what was cut
 
@@ -117,19 +117,18 @@ Nothing is read unless asked; you pay only for the window you request. The tool 
 
 **No silent fallback when nothing matches**: the tool says "nothing matched" and suggests loosening the keyword, dropping the time bounds, or switching `scope`. A bad `cursor` or an unparsable time also produces an error, and the hint branches on the current `scope` (it will not tell you to try `all` when you are already there).
 
-## The two markers on screen
+## On-screen notices
 
-1. **Separator row**: rendered by the host from the compaction events, landing on the cut. Its **title wording is the host's own "compacted" phrasing and cannot be changed by this plugin**.
-2. **Truncation notice**: after each truncation a toast at the top reports how many items were cut and the approximate token count; when the cut falls inside a turn, that turn's tail also shows the badge.
+**Truncation notice**: every successful truncation leaves a standalone "✂ 上下文已截断" notice in the chat history, stating how many items and roughly how many tokens were cut, whether the latest instructions were kept, and noting that the full history is retained locally; earlier successful truncations get the same treatment. The notice sits where the truncation command occurred (at the latest end of the conversation), not as a divider inserted between older messages. When truncation is triggered from the "✂ Truncate" button, a short toast at the top repeats the result for about 8 seconds; a `/excerpt` command typed by hand does not raise that toast.
 
-Together they answer both "where" and "how much".
+Setting or clearing the truncation floor, failed commands and other `/excerpt` commands still render as ordinary command rows and do not become truncation notices. For command-triggered compactions such as these, DSH 0.3.0-rc.4 renders neither a collapsible compaction row nor a turn-tail badge in the chat.
 
 ## Behaviour notes
 
 - Truncation changes only what the model sees; the session log is untouched, so fork, resume, replay and export keep working.
 - Endpoints automatically skip the system prompt and fall back to cuts that never split a tool call.
 - Truncation requires an idle turn, and is refused while a compaction is already running.
-- Running it again when only the previous checkpoint remains is refused, instead of overwriting the old marker.
+- Running it again when only the previous checkpoint remains is refused, instead of overwriting it.
 
 ## Install
 
@@ -139,7 +138,7 @@ Published on npm, so install it directly:
 dsh plugin --profile <profile> add dsh-session-excerpt
 ```
 
-> For the first 24 hours after a release, pnpm skips a version that is too new and resolves nothing. Name the version instead: `dsh plugin --profile <profile> add dsh-session-excerpt@0.3.0`.
+> For the first 24 hours after a release, pnpm skips a version that is too new and resolves nothing. Name the version instead: `dsh plugin --profile <profile> add dsh-session-excerpt@0.3.1`.
 
 Then enable the row on the Plugins page and restart DeepSeek Harness — the client half is a browser module, so refresh the page once too.
 
@@ -204,7 +203,6 @@ So `auto` reads the host process's own regional settings (`Intl`): a Chinese env
 
 ## Known limitations
 
-- The separator row's title keeps the host's wording and cannot read "truncated"; rely on the badge next to it.
 - The command name itself cannot be localised (same reason as above — it belongs to the host's `command` namespace).
 - It applies to the current session only; there is no cross-session truncation.
 - There is no automatic truncation (no token-threshold trigger).
@@ -212,9 +210,9 @@ So `auto` reads the host process's own regional settings (`Intl`): a Chinese env
 
 ## How it works
 
-DSH's model-visible surface is a projection folded from each message event's `surfaceOp`; the log itself is the append-only source of truth. Truncation appends a `user/message` carrying `surfaceOp: { op: 'replace', startSeq, endSeq }`, which drops the covered nodes off the surface while **their text stays in the log**. This is the same path DSH's own compaction takes.
+DSH's model-visible surface is an independent projection folded from each message event's `surfaceOp`; the log itself is the append-only source of truth. Truncation appends a `user/message` carrying `surfaceOp: { op: 'replace', startSeq, endSeq }`, which drops the covered nodes off the surface while **their text stays in the log**. This is the same path DSH's own compaction takes.
 
-It also writes a `compaction/start` … `compaction/end` pair: their summary renders the separator row, and the pair doubles as the host's compaction lock, so once `start` is written every failure path must write `end` or the session would stay locked.
+It also writes a `compaction/start` … `compaction/end` pair: the pair doubles as the host's compaction lock, so once `start` is written every failure path must write `end` or the session would stay locked. These events carry `sourceCommandId`; DSH's chat view does not render a collapsible compaction row for command-triggered compactions. The visible truncation marker is carried by the "上下文已截断" notice described above.
 
 ## License
 

@@ -29,6 +29,7 @@ jobs:
       - name: syntax check
         run: |
           node --check index.js
+          node --check carry.js
           node --check range.js
           node --check truncate.js
           node --check recall.js
@@ -51,6 +52,8 @@ jobs:
         run: node test/truncate.test.mjs
       - name: recall engine
         run: node test/recall.test.mjs
+      - name: carry
+        run: node test/carry.test.mjs
       - name: host integration
         run: node test/host.test.mjs
       - name: client static contract
