@@ -1,9 +1,11 @@
 /**
  * 会话截断 — 共享标记常量。
  *
- * 前缀既写进 `compaction/summary.summary`，也是客户端识别「这条折叠行是截断
- * 而不是压缩」的唯一依据。Host 从本文件导入；Client bundle 无法 import 本文件，
- * 因此 client.js 内嵌同一字面量，并由 test/marker.test.mjs 断言两边完全一致。
+ * 前缀写进 `compaction/summary.summary` 与检查点正文，用于日志/查回识别本插件的截断；
+ * 客户端旧宿主的折叠行徽标逻辑也用它区分截断与普通压缩（当前 DSH 0.3.0-rc.4 不渲染
+ * 命令源折叠行，可见标记由 client.js 的 `ExcerptCommandRow` 提示条承担）。
+ * Host 从本文件导入；Client bundle 无法 import 本文件，因此 client.js 内嵌同一字面量，
+ * 并由 test/marker.test.mjs 断言两边完全一致。
  */
 
 /** 截断摘要的固定前缀（含结尾空格）。 */

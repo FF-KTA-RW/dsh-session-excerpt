@@ -6,15 +6,17 @@
  * 这套写法与 `dsh-compaction-basic` 完全一致，属于宿主已反复验证的生产路径。
  *
  * 同时写入 `compaction/start` … `compaction/end` 这一对事件：
- * - 其中 summary 让宿主渲染出位置精确的分割标记；
- * - 这对事件也是宿主的压缩锁，因此写入后任何失败路径都必须补写 end，
- *   否则会话会被永久锁在「压缩进行中」。
+ * - 这对事件是宿主的压缩锁，因此写入后任何失败路径都必须补写 end，
+ *   否则会话会被永久锁在「压缩进行中」；
+ * - 事件带 `sourceCommandId`，属于命令触发的压缩：DSH 0.3.0-rc.4 的聊天视图
+ *   不会为它们渲染压缩折叠行，可见的「上下文已截断」提示条由 client.js 的
+ *   `conversation.chat.commandview`（key `excerpt`）渲染。
  */
 
 import { randomUUID } from 'node:crypto'
 import { TRUNCATE_SUMMARY_PREFIX, isTruncateSummary } from './marker.js'
 
-/** 写入 summary 的来源标识，出现在折叠行与日志里。 */
+/** 写入 summary 的来源标识，用于在日志摘要里识别本插件。 */
 const PROVIDER_LABEL = 'session-excerpt'
 
 /**
