@@ -1,11 +1,15 @@
 /**
  * 会话截断 — Client 半侧。
  *
- * 两处入口：
- * 1. `conversation.chat.assistant-actions`：每条已完成回答下方的「截断」按钮，
- *    二次确认后调用宿主命令 `/excerpt --upto <seq>`，与指令共用同一份宿主实现。
- * 2. `conversation.chat.turnTail`：截断所在回合尾部的徽标，用自定义中文文案
- *    补足宿主折叠行标题无法改成「已截断」的缺口。
+ * 入口与界面：
+ * 1. `conversation.chat.assistant-actions`：每条已完成回答下方的「截断」等按钮，
+ *    二次确认后调用宿主命令，与指令共用同一份宿主实现。
+ * 2. `conversation.session.header.utilities`：截断上限开关与跳转。
+ * 3. `conversation.chat.commandview`（key `excerpt`）：成功截断的命令结果渲染为
+ *    独立「上下文已截断」提示条；其它 excerpt 命令（设上限/报错/运行中）渲染为
+ *    中性命令行。不接管宿主的 `compaction` 节点，普通压缩不受影响。
+ * 4. `conversation.chat.turnTail`：旧宿主的回合尾徽标兼容层；DSH 0.3.0-rc.4
+ *    不渲染命令源 compaction 节点，该徽标自然不出现。
  *
  * 数据只读：按钮拿不到写入能力，一切改动都由宿主命令完成。
  */
@@ -20,7 +24,7 @@ window.__ModuleLoader__.load({
     const TRUNCATE_SUMMARY_PREFIX = '[session-excerpt] '
 
     // 同步自 marker.js 的 LEGACY_TRUNCATE_SUMMARY_PREFIXES：改名前的会话里
-    // 写的是旧前缀，只认新前缀会让那些折叠行的徽标静默消失。
+    // 写的是旧前缀，保留它供旧宿主徽标兼容与查回识别。
     const LEGACY_TRUNCATE_SUMMARY_PREFIXES = ['[session-rewind] ']
 
     const React = require('react')
@@ -70,10 +74,23 @@ window.__ModuleLoader__.load({
 .dsh-floor-jump{display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 8px;border:1px dashed var(--dsw-alias-border-secondary,rgba(128,128,128,.32));border-radius:6px;background:transparent;color:var(--dsw-alias-text-secondary,inherit);font-size:12px;line-height:1;cursor:pointer;white-space:nowrap}
 .dsh-floor-jump:hover:not(:disabled){border-style:solid}
 .dsh-floor-jump:disabled{opacity:.45;cursor:default}
+.dsh-excerpt-marker{display:flex;align-items:center;gap:10px;width:100%;box-sizing:border-box;margin:10px 0;padding:0 2px}
+.dsh-excerpt-marker-line{flex:1 1 12px;min-width:8px;height:1px;background:var(--dsw-alias-border-secondary,rgba(128,128,128,.28))}
+.dsh-excerpt-marker-card{display:flex;flex-direction:column;gap:2px;min-width:0;max-width:min(100%,760px);padding:7px 12px;border:1px solid var(--dsw-alias-border-secondary,rgba(128,128,128,.28));border-left:3px solid var(--dsw-alias-brand-primary,#2b6cff);border-radius:8px;background:var(--dsw-alias-bg-secondary,rgba(128,128,128,.08));color:var(--dsw-alias-text-secondary,inherit);font-size:12px;line-height:1.5}
+.dsh-excerpt-marker-title{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:600;line-height:1.4;color:var(--dsw-alias-text-primary,inherit);white-space:nowrap}
+.dsh-excerpt-marker-icon{font-size:12px;line-height:1}
+.dsh-excerpt-marker-detail{min-width:0;overflow-wrap:anywhere}
+.dsh-excerpt-command{display:flex;align-items:baseline;gap:6px;padding:4px 0;font-size:12px;line-height:1.55;color:var(--dsw-alias-text-secondary,inherit)}
+.dsh-excerpt-command-icon{flex:none;opacity:.55}
+.dsh-excerpt-command-title{flex:none;font-weight:600;color:var(--dsw-alias-text-primary,inherit)}
+.dsh-excerpt-command-text{min-width:0;overflow-wrap:anywhere}
+.dsh-excerpt-command[data-state="error"] .dsh-excerpt-command-icon,.dsh-excerpt-command[data-state="error"] .dsh-excerpt-command-text{color:var(--dsw-alias-danger,#d33);opacity:1}
+.dsh-excerpt-command[data-state="running"] .dsh-excerpt-command-text{opacity:.7}
 `
 
     /**
-     * 判断一个 Chat 节点是否是本插件写入的截断标记。
+     * 判断一个 Chat 节点是否是本插件写入的截断标记（旧宿主压缩折叠行徽标兼容）。
+     * DSH 0.3.0-rc.4 起命令源 compaction 不生成 Chat 节点；当前可见标记由 ExcerptCommandRow 渲染。
      * @param {unknown} node Chat 节点
      * @returns {boolean} 命中时为 true
      */
@@ -84,6 +101,59 @@ window.__ModuleLoader__.load({
       if (typeof summary !== 'string') return false
       return summary.startsWith(TRUNCATE_SUMMARY_PREFIX)
         || LEGACY_TRUNCATE_SUMMARY_PREFIXES.some(prefix => summary.startsWith(prefix))
+    }
+
+    /**
+     * 是否是一次成功截断的命令结果。
+     * runExcerpt 只在截断成功时返回 sourceEventSeq（summarySeq）；设上限/清除/报错没有它。
+     * @param {unknown} outcome CommandNode.outcome
+     * @returns {boolean} 命中时为 true
+     */
+    function isTruncateCommandOutcome(outcome) {
+      return outcome !== null && typeof outcome === 'object'
+        && outcome.kind === 'success'
+        && Number.isSafeInteger(outcome.sourceEventSeq) && outcome.sourceEventSeq >= 0
+    }
+
+    /**
+     * `/excerpt` 命令行的专属渲染（conversation.chat.commandview 的 excerpt key）。
+     * 成功截断 → 独立提示条；其它 excerpt 命令 → 中性命令行（保留运行/失败状态）。
+     * 纯函数组件：不使用 hooks/state/effects，只依赖宿主传入的本次 node。
+     * @param {object} props 槽位 props（owner: node = CommandNode）
+     */
+    function ExcerptCommandRow(props) {
+      const node = props?.node
+      const outcome = node?.outcome
+      const title = typeof node?.name === 'string' && node.name !== '' ? node.name : 'excerpt'
+      if (isTruncateCommandOutcome(outcome)) {
+        const detail = typeof outcome.text === 'string' && outcome.text.trim() !== ''
+          ? outcome.text
+          : '更早的对话已从上下文截断。'
+        return E('div', { className: 'dsh-excerpt-marker', 'data-dsh-truncate': 'marker' },
+          E('span', { className: 'dsh-excerpt-marker-line', 'aria-hidden': true }),
+          E('div', { className: 'dsh-excerpt-marker-card' },
+            E('span', { className: 'dsh-excerpt-marker-title' },
+              E('span', { className: 'dsh-excerpt-marker-icon', 'aria-hidden': true }, '✂'),
+              '上下文已截断'),
+            E('span', { className: 'dsh-excerpt-marker-detail' }, detail)),
+          E('span', { className: 'dsh-excerpt-marker-line', 'aria-hidden': true }))
+      }
+      const running = outcome === null || outcome === undefined
+      const failed = !running && outcome.kind === 'error'
+      const state = running ? 'running' : failed ? 'error' : 'ok'
+      const summary = running
+        ? '正在执行…'
+        : (typeof outcome.text === 'string' && outcome.text !== ''
+          ? outcome.text
+          : (failed ? '命令失败。' : '命令完成。'))
+      return E('div', {
+        className: 'dsh-excerpt-command',
+        'data-dsh-truncate': 'command',
+        'data-state': state,
+      },
+      E('span', { className: 'dsh-excerpt-command-icon', 'aria-hidden': true }, '›'),
+      E('span', { className: 'dsh-excerpt-command-title' }, title),
+      E('span', { className: 'dsh-excerpt-command-text' }, summary))
     }
 
     /**
@@ -707,6 +777,13 @@ window.__ModuleLoader__.load({
         order: 60,
         inject: () => ({ runCommand }),
       }, HeaderControls)), `${NS}: header controls`)
+
+      // `/excerpt` 命令专属命令行渲染：成功截断显示独立提示条，其它 excerpt 命令保持中性命令行。
+      // 只占 commandview 的 excerpt key，不覆盖宿主的 compaction 节点渲染器（那是所有压缩共用的）。
+      ctx.effect(() => slots.inject('conversation.chat.commandview', () => slots.register({
+        name: 'conversation.chat.commandview',
+        key: 'excerpt',
+      }, ExcerptCommandRow)), `${NS}: excerpt command marker`)
 
       ctx.effect(() => slots.inject('conversation.chat.turnTail', () => slots.register({
         name: 'conversation.chat.turnTail',

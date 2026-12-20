@@ -180,4 +180,22 @@ const codeOnly = source.split(/\r?\n/u).filter(line => !/^\s*(\*|\/\/|\/\*)/u.te
   }
 }
 
+// ── 截断提示条：excerpt 命令专属视图 ──────────────────────────────
+{
+  assert.ok(source.includes('function ExcerptCommandRow'), '必须有 excerpt 命令专属渲染组件')
+  assert.ok(source.includes('function isTruncateCommandOutcome'), '必须有成功截断判定函数')
+  assert.ok(source.includes("name: 'conversation.chat.commandview'") && source.includes("key: 'excerpt'"), '只向 commandview 槽位的 excerpt key 注册')
+  assert.ok(source.includes("}, ExcerptCommandRow)"), 'commandview excerpt 渲染组件必须用 ExcerptCommandRow')
+  assert.equal(source.includes("name: 'conversation.chat.node'"), false, '不得注册 conversation.chat.node（会覆盖宿主 compaction 渲染并波及其它压缩）')
+  assert.ok(source.includes("outcome.kind === 'success'") && source.includes('Number.isSafeInteger(outcome.sourceEventSeq) && outcome.sourceEventSeq >= 0'), '仅带有效 sourceEventSeq 的 success 才是截断提示条')
+  assert.ok(source.includes("'data-dsh-truncate': 'marker'"), '成功截断要渲染独立提示条')
+  assert.ok(source.includes("'data-dsh-truncate': 'command'"), '其它 excerpt 命令要渲染中性命令行')
+  assert.ok(source.includes('上下文已截断'), '提示条标题要写「上下文已截断」')
+  assert.ok(source.includes('正在执行…') && source.includes('命令失败。') && source.includes('命令完成。'), '中性命令行要覆盖运行中/失败/成功三种兜底文本')
+  assert.ok(source.includes('const running = outcome === null || outcome === undefined') && source.includes("const state = running ? 'running' : failed ? 'error' : 'ok'"), '中性命令行状态需含 running/error/ok')
+  assert.ok(source.includes('dsh-excerpt-marker-card') && source.includes('dsh-excerpt-command-title'), '标记与中性行样式类必须存在')
+  assert.ok(source.includes('dsh-excerpt-marker-title'), '独立提示条有独立标题样式')
+  assert.ok(source.includes('dsh-excerpt-marker-line'), '独立提示条左右细线')
+}
+
 console.log('client-static.test.mjs: OK')
