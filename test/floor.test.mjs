@@ -145,15 +145,32 @@ import {
   // 没有工作区指令时保护是空操作，退回系统提示词（否则默认截断会失败）
   assert.deepEqual(resolveFloorIndex({ floor: { keepPrompt: true }, nodes: noInstructions, eventAt: plainAt }), { index: 0 })
 
-  // in-history：多于一个 system 节点时拒绝，避免留下过期提示词
+  // 多个 system/message：可能是普通动态段增量（如 tools:sdk 更新），不再拒绝；
+  // 截断写入的 compaction/summary 会触发宿主在下一次请求前重建系统提示词。
   const twoSystems = [10, 20, 30]
   const twoAt = seq => ({
     type: seq === 30 ? 'user/message' : 'system/message',
     data: { source: { kind: 'system-prompt' } },
   })
-  const refusal = resolveFloorIndex({ floor: { keepPrompt: false }, nodes: twoSystems, eventAt: twoAt })
-  assert.ok('error' in refusal)
-  assert.ok(refusal.error.includes('系统提示词'), '拒绝原因必须点名系统提示词')
+  assert.deepEqual(
+    resolveFloorIndex({ floor: { keepPrompt: false }, nodes: twoSystems, eventAt: twoAt }),
+    { index: 0 },
+    '多个 system 节点时仍以首个 system 为截断起点',
+  )
+  assert.deepEqual(
+    resolveFloorIndex({ floor: { keepPrompt: true }, nodes: twoSystems, eventAt: twoAt }),
+    { index: 0 },
+    '没有工作区指令时退回首个 system，不因后面的追加 system 拒绝',
+  )
+  assert.deepEqual(
+    resolveFloorIndex({ floor: { at: 30 }, nodes: twoSystems, eventAt: twoAt }),
+    { index: 2 },
+    '锚点在普通消息上时允许跨过后续追加的 system 节点截断',
+  )
+  assert.ok(
+    'error' in resolveFloorIndex({ floor: { at: 20 }, nodes: twoSystems, eventAt: twoAt }),
+    '锚点仍不能直接指向 system 节点',
+  )
 }
 
 // ── 记录升级：旧形状读成新形状 ───────────────────────────────────────

@@ -182,8 +182,10 @@ export function anchorIndexOf(input) {
  * - 未设锚点且开关关 → 系统提示词，其后全部可截；
  * - 未设锚点且开关开 → 指令基线的**首位**（后续副本由合并消除）。
  *
- * 多个 `system/message` 表示 in-history 路由：任何前缀截断都会留下过期提示词，
- * 这里明确拒绝，而不是猜。
+ * 允许多个 `system/message`：动态系统提示词段（如 `tools:sdk`）变化时，DSH 会把
+ * 增量以 append 写入历史，不一定是路由原生 in-history。截断事务仍写标准的
+ * `compaction/summary`，宿主在下一次模型请求前会按当前活跃段重建完整系统提示词
+ * 并清理追加的系统节点；因此这里不再把多个 system 节点当作拒绝条件。
  * @param {{ floor: object, nodes: readonly number[], eventAt: (seq: number) => ({ type?: string, data?: any } | undefined) }} input 解析输入
  * @returns {{ index: number, span?: { first: number, last: number } } | { error: string }} 结果
  */
@@ -194,12 +196,6 @@ export function resolveFloorIndex(input) {
   const systemIndexes = []
   for (let i = 0; i < nodes.length; i += 1) {
     if (eventAt(nodes[i])?.type === SYSTEM_TYPE) systemIndexes.push(i)
-  }
-  if (systemIndexes.length > 1) {
-    return {
-      error: '当前路由把系统提示词追加在历史中间（in-history），此时截断会留下过期提示词。'
-        + '请先 /compact 或换回原地替换的路由，再截断。',
-    }
   }
 
   if (floor?.at !== undefined) {

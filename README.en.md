@@ -10,7 +10,7 @@ Excerpting always keeps the system prompt and, by default, also keeps the user i
 
 - **History is never deleted**: truncation only changes what the model sees. The local session content stays unchanged and can be fully replayed.
 - **Two kinds of entry points**: the `/excerpt` and `/carry` slash commands, or the "Set floor", "Truncate" and "Carry" buttons under each completed answer.
-- **Truncation notice**: every successful truncation leaves a visible "✂ 上下文已截断" notice in the chat stating how many items and roughly how many tokens were cut and whether the latest instructions were kept; when truncation is triggered from the Truncate button, a toast also reports the result at the top.
+- **Truncation notice**: every successful truncation leaves a visible "✂ 上下文已截断" notice in the chat stating how many items and roughly how many tokens were cut and whether the latest instructions were kept; a summary of the latest truncation also stays in the status dock below the composer and is not hidden when a chat process group is collapsed. Truncations and floors that end on a completed answer also get boundary markers below that answer (see "On-screen notices"). When truncation is triggered from the Truncate button, a toast also reports the result at the top.
 - **Recall on demand**: the `session_excerpt_recall` tool offers a status listing, keyword search, time ranges and neighbour expansion.
 - **Stays off the boundaries**: endpoints automatically skip the system prompt and fall back to cuts that never split a tool call.
 - **Carry**: `/carry` or the "Carry" button（延续重组）under each finished answer copies the currently retained context into a new session and opens it — the reverse of a branch (it keeps the lower half), leaving the original session untouched. Each answer's button uses that answer as its cutoff, copying only up to and including it; `/carry` with no arguments copies the whole currently retained context, and `/carry --to <seq>` names a cutoff node explicitly.
@@ -33,7 +33,7 @@ Excerpting always keeps the system prompt and, by default, also keeps the user i
 
 The floor is made of two independent settings: a **keep user instructions** switch and an optional **anchor**. The system prompt is always kept and has no switch.
 
-**The anchor: keep up to a message.** Click "⌅ Set floor" under any finished answer to pin the boundary there; click again to clear it. Setting an anchor validates on the spot — pointing at a message that is no longer in context fails immediately instead of at truncation time.
+**The anchor: keep up to a message.** Click "⌅ Set floor" under any finished answer to pin the boundary there; click again to clear it. Setting an anchor validates on the spot — pointing at a message that is no longer in context fails immediately instead of at truncation time. After it is set or moved, a dashed boundary marker "⌅ 截断上限 · 保留到此回答" appears live below that answer. This marker only covers the closing answer of a turn; a hand-typed `/excerpt --anchor <seq>` pointing at another surface node does not render it (the header's "Jump to floor" still works).
 
 | Setting | What truncation does |
 |---|---|
@@ -45,7 +45,7 @@ The floor is made of two independent settings: a **keep user instructions** swit
 
 Setting a floor does **not** truncate; it only writes a `plugin:session-excerpt/floor` log record that survives restart, fork and resume and takes no model context.
 
-**In-history routes are refused.** Some model routes append a changed system prompt in the middle of the history instead of replacing it in place. Any prefix truncation there would leave a stale prompt behind, so the plugin refuses with an explanation and asks you to `/compact` first.
+**Appended system prompt updates can be truncated normally.** Adding tools to an existing session (and similar changes) can cause a system prompt section (such as `tools:sdk`) to be appended to the history as an incremental update instead of replacing the whole prompt in place. Truncation handles the selected range normally; the `compaction/summary` written by the transaction makes DSH rebuild the complete system prompt from the current tools and prompt sections before the next model request and clear the appended system update nodes, so no stale prompt is left behind.
 
 ### Button and header controls
 
@@ -119,7 +119,16 @@ Nothing is read unless asked; you pay only for the window you request. The tool 
 
 ## On-screen notices
 
-**Truncation notice**: every successful truncation leaves a standalone "✂ 上下文已截断" notice in the chat history, stating how many items and roughly how many tokens were cut, whether the latest instructions were kept, and noting that the full history is retained locally; earlier successful truncations get the same treatment. The notice sits where the truncation command occurred (at the latest end of the conversation), not as a divider inserted between older messages. When truncation is triggered from the "✂ Truncate" button, a short toast at the top repeats the result for about 8 seconds; a `/excerpt` command typed by hand does not raise that toast.
+**Truncation notice**: every successful truncation leaves a standalone "✂ 上下文已截断" notice in the chat history, stating how many items and roughly how many tokens were cut, whether the latest instructions were kept, and noting that the full history is retained locally; earlier successful truncations get the same treatment. The command-result notice sits where the truncation command occurred (at the latest end of the conversation, inside the collapsible process group), not as a divider inserted between older messages. When truncation is triggered from the "✂ Truncate" button, a short toast at the top repeats the result for about 8 seconds; a `/excerpt` command typed by hand does not raise that toast.
+
+DSH 0.3.0-rc.4 collects command nodes that follow a completed turn into a collapsible process group, so the full notice inside that group is hidden while the group is collapsed. A summary of the latest successful truncation therefore also stays in the status dock below the composer: it shows "✂ 上下文已截断" with the result (ellipsized when long, with the full text on hover) and remains visible after a refresh or restart. Expand the group to see the full notice where the command occurred.
+
+**Boundary markers (completed-turn footer, Option A)**:
+
+- **Truncation boundary**: when the latest successful truncation's `endSeq` equals the closing answer seq of a completed turn (satisfied by the "✂ Truncate" button and `/excerpt --upto <closing answer seq>`), that answer's footer shows a solid "✂ 截断边界到此" marker with the truncation summary.
+- **Floor marker**: when the latest `plugin:session-excerpt/floor` record in the host log has a valid `at` equal to a completed turn's closing answer seq (satisfied by the "Set floor" button under each answer), that answer's footer shows a dashed "⌅ 截断上限 · 保留到此回答" marker explaining "之后的内容才会在截断时移出当前上下文". Setting a floor removes nothing, so it must not say "already truncated".
+- **Source and updates**: both markers are derived from the current session's host event window (`plugin:session-excerpt/floor` records and `compact-checkpoint` events with the plugin's summary prefix and `surfaceOp.op === 'replace'`), not from the localStorage mirror updated by buttons. They therefore appear, move and disappear live for buttons, hand-typed `/excerpt`, clearing or moving a floor, and new truncations; after a refresh they remain as long as the event window contains those records. Only the latest record is shown, so old boundaries are not stacked; if one answer is both the latest truncation end and the current floor, both markers can appear.
+- **Limit**: markers are positioned only at `TurnTailOwnerProps.seq` (the closing answer). If `/excerpt --upto` or `/excerpt --anchor` points at a user message, tool result, injected node, non-closing assistant message, or the middle of a turn, no boundary marker is rendered; the command-result notice, dock summary and header jump remain available. Covering those positions would need a separate extension (Option B).
 
 Setting or clearing the truncation floor, failed commands and other `/excerpt` commands still render as ordinary command rows and do not become truncation notices. For command-triggered compactions such as these, DSH 0.3.0-rc.4 renders neither a collapsible compaction row nor a turn-tail badge in the chat.
 
@@ -138,7 +147,7 @@ Published on npm, so install it directly:
 dsh plugin --profile <profile> add dsh-session-excerpt
 ```
 
-> For the first 24 hours after a release, pnpm skips a version that is too new and resolves nothing. Name the version instead: `dsh plugin --profile <profile> add dsh-session-excerpt@0.3.1`.
+> For the first 24 hours after a release, pnpm skips a version that is too new and resolves nothing. Name the version instead: `dsh plugin --profile <profile> add dsh-session-excerpt@0.3.2`.
 
 Then enable the row on the Plugins page and restart DeepSeek Harness — the client half is a browser module, so refresh the page once too.
 
@@ -212,7 +221,7 @@ So `auto` reads the host process's own regional settings (`Intl`): a Chinese env
 
 DSH's model-visible surface is an independent projection folded from each message event's `surfaceOp`; the log itself is the append-only source of truth. Truncation appends a `user/message` carrying `surfaceOp: { op: 'replace', startSeq, endSeq }`, which drops the covered nodes off the surface while **their text stays in the log**. This is the same path DSH's own compaction takes.
 
-It also writes a `compaction/start` … `compaction/end` pair: the pair doubles as the host's compaction lock, so once `start` is written every failure path must write `end` or the session would stay locked. These events carry `sourceCommandId`; DSH's chat view does not render a collapsible compaction row for command-triggered compactions. The visible truncation marker is carried by the "上下文已截断" notice described above.
+It also writes a `compaction/start` … `compaction/end` pair: the pair doubles as the host's compaction lock, so once `start` is written every failure path must write `end` or the session would stay locked. These events carry `sourceCommandId`; DSH's chat view does not render a collapsible compaction row for command-triggered compactions. The command-position notice is carried by the "上下文已截断" notice described above, and the footer boundary markers by the "Boundary markers" section.
 
 ## License
 

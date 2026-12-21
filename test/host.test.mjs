@@ -285,7 +285,7 @@ function seededSession() {
   assert.ok(String(await tools[0].execute({}, {})).includes('找不到发起调用的会话'))
 }
 
-// ── 截断上限：设置、合并、fail-open、in-history 拒绝 ─────────────────
+// ── 截断上限：设置、合并、fail-open、多 system 增量可截断 ─────────────
 {
   const { configureSessionRecords } = await import('../index.js')
   const { FLOOR_RECORD_TYPE } = await import('../floor.js')
@@ -460,20 +460,117 @@ function seededSession() {
     assert.equal(checkpoint.surfaceOp.startSeq, 1, '首条用户消息必须被截掉，而不是留在指令之前')
   }
 
-  // 4. 多个 system 节点（in-history 路由）→ 拒绝，不猜
+  // 4. 多个 system 节点（完整头 + 追加的动态提示词增量）→ 照常截断；
+  //    截断事务写标准 compaction/summary，宿主在下一次模型请求前重建完整系统提示词。
   {
     const { ctx, commands } = fakeCtx()
     apply(ctx, {})
     const session = fakeAgentSession([
-      { type: 'system/message', surfaceOp: 'append', data: { message: { role: 'system', content: [] } } },
-      { type: 'system/message', surfaceOp: 'append', data: { message: { role: 'system', content: [] } } },
-      { type: 'user/message', surfaceOp: 'append', data: { role: 'user', content: [] } },
+      {
+        type: 'system/message',
+        surfaceOp: 'append',
+        data: {
+          turn: 1,
+          step: 1,
+          message: {
+            id: 'sys-head',
+            role: 'system',
+            content: [{ type: 'text', text: '完整系统提示词 v1' }],
+            source: {
+              kind: 'system-prompt',
+              sections: [{ name: 'harness:identity', order: -1000, state: 'active', contentIndex: 0 }],
+            },
+          },
+        },
+      },
+      { type: 'turn/start', data: { turn: 1 } },
+      { type: 'step/start', data: { turn: 1, step: 1 } },
+      { type: 'user/message', surfaceOp: 'append', data: { role: 'user', content: [{ type: 'text', text: '第一问' }], source: { kind: 'user' } } },
+      {
+        type: 'assistant/message',
+        surfaceOp: 'append',
+        data: {
+          turn: 1,
+          step: 1,
+          message: {
+            id: 'a1',
+            role: 'assistant',
+            content: [{ type: 'text', text: '第一答' }],
+            source: { kind: 'model', provider: 'verify', model: 'verify' },
+          },
+          stream: [],
+        },
+      },
+      { type: 'step/end', data: { turn: 1, step: 1 } },
+      { type: 'turn/end', data: { turn: 1, reason: 'completed' } },
+      { type: 'turn/start', data: { turn: 2 } },
+      { type: 'step/start', data: { turn: 2, step: 1 } },
+      {
+        type: 'system/message',
+        surfaceOp: 'append',
+        data: {
+          turn: 2,
+          step: 1,
+          message: {
+            id: 'sys-delta',
+            role: 'system',
+            content: [
+              { type: 'text', text: 'The following replaces the earlier instructions from tools:sdk.' },
+              { type: 'text', text: '新 tools:sdk（含新增的豆包语音工具）' },
+            ],
+            source: {
+              kind: 'system-prompt',
+              sections: [{ name: 'tools:sdk', order: 5000, state: 'active', contentIndex: 1, noticeIndex: [0] }],
+            },
+          },
+        },
+      },
+      { type: 'user/message', surfaceOp: 'append', data: { role: 'user', content: [{ type: 'text', text: '第二问' }], source: { kind: 'user' } } },
+      {
+        type: 'assistant/message',
+        surfaceOp: 'append',
+        data: {
+          turn: 2,
+          step: 1,
+          message: {
+            id: 'a2',
+            role: 'assistant',
+            content: [{ type: 'text', text: '第二答' }],
+            source: { kind: 'model', provider: 'verify', model: 'verify' },
+          },
+          stream: [],
+        },
+      },
+      { type: 'step/end', data: { turn: 2, step: 1 } },
+      { type: 'turn/end', data: { turn: 2, reason: 'completed' } },
     ])
 
-    const result = await commands[0].handler({ agent: { session }, rawInput: '', commandId: 'c4' })
-    assert.equal(result.kind, 'error', `期望拒绝，实际：${result.text}`)
-    assert.ok(result.text.includes('in-history'), `拒绝原因必须点名 in-history，实际：${result.text}`)
-    assert.equal(session.log.some(event => event.type === 'compaction/start'), false)
+    const anchored = await commands[0].handler({ agent: { session }, rawInput: '--anchor 4', commandId: 'c4a' })
+    assert.equal(anchored.kind, 'success', `设置锚点应成功，实际：${anchored.text}`)
+    const before = session.seq
+    const result = await commands[0].handler({ agent: { session }, rawInput: '--upto 11', commandId: 'c4b' })
+    assert.equal(result.kind, 'success', `多 system 增量时应允许截断，实际：${result.text}`)
+    assert.equal(result.text.includes('in-history'), false, '成功结果不得再报 in-history 拒绝')
+
+    const checkpoint = session.log.find(event => event.type === 'user/message'
+      && event.data?.source?.kind === 'compact-checkpoint')
+    assert.notEqual(checkpoint, undefined, '必须写入检查点')
+    assert.deepEqual(checkpoint.surfaceOp, { op: 'replace', startSeq: 9, endSeq: 11 }, '截断区间应覆盖锚点之后的消息及追加的 system 增量')
+    assert.ok(checkpoint.sourceEventSeqs.includes(9), '被覆盖的追加 system 节点必须列入 sourceEventSeqs')
+
+    const appended = session.log.slice(before)
+    assert.deepEqual(
+      appended.map(event => event.type),
+      ['compaction/start', 'compaction/summary', 'user/message', 'compaction/end'],
+      '必须写标准压缩生命周期；summary 是宿主在下一次请求前重建系统提示词的触发点',
+    )
+    const summary = appended.find(event => event.type === 'compaction/summary')
+    assert.ok(JSON.stringify(summary.data.summary).includes(TRUNCATE_SUMMARY_PREFIX), 'summary 仍是本插件标准截断摘要')
+    assert.deepEqual(
+      session.surface.nodes,
+      [0, 3, 4, checkpoint.seq],
+      '旧头与锚点前内容保留；追加 system 增量随区间被检查点覆盖，宿主下一次请求重建完整头',
+    )
   }
 }
 

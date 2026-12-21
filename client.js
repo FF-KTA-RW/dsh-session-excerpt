@@ -8,8 +8,14 @@
  * 3. `conversation.chat.commandview`（key `excerpt`）：成功截断的命令结果渲染为
  *    独立「上下文已截断」提示条；其它 excerpt 命令（设上限/报错/运行中）渲染为
  *    中性命令行。不接管宿主的 `compaction` 节点，普通压缩不受影响。
- * 4. `conversation.chat.turnTail`：旧宿主的回合尾徽标兼容层；DSH 0.3.0-rc.4
- *    不渲染命令源 compaction 节点，该徽标自然不出现。
+ * 4. `conversation.composer.dock`：常驻的「上下文已截断」摘要。DSH 会把回合结束后的
+ *    命令节点收进默认折叠的过程组，commandview 里的完整提示条在折叠时不可见；
+ *    输入框下方的摘要取最新一次成功截断，保证刷新/重开后也一直可见。
+ * 5. `conversation.chat.turnTail`：已完成回合 footer 里的边界标记。按宿主权威事件
+ *    显示两类标记：最新截断的终点（solid「截断边界到此」）与上限锚点（dashed
+ *    「截断上限 · 保留到此回答」）。只覆盖收尾回答所在 seq（方案 A）。
+ * 6. `conversation.chat.turnTail` 里的旧回合尾徽标兼容层；DSH 0.3.0-rc.4 不渲染
+ *    命令源 compaction 节点，该徽标自然不出现。
  *
  * 数据只读：按钮拿不到写入能力，一切改动都由宿主命令完成。
  */
@@ -26,6 +32,7 @@ window.__ModuleLoader__.load({
     // 同步自 marker.js 的 LEGACY_TRUNCATE_SUMMARY_PREFIXES：改名前的会话里
     // 写的是旧前缀，保留它供旧宿主徽标兼容与查回识别。
     const LEGACY_TRUNCATE_SUMMARY_PREFIXES = ['[session-rewind] ']
+    const FLOOR_RECORD_TYPE = 'plugin:session-excerpt/floor'
 
     const React = require('react')
     const E = React.createElement
@@ -41,6 +48,15 @@ window.__ModuleLoader__.load({
 
     /** 缺席 useChat 时的安全替代，保持 hook 调用次数稳定。 */
     function useNoopSelector() {
+      return undefined
+    }
+
+    /** useSyncExternalStore 的安全空订阅/空快照（槽位暂未注入 eventSource 时）。 */
+    function noopSubscribe() {
+      return () => {}
+    }
+
+    function noopBoundary() {
       return undefined
     }
 
@@ -86,7 +102,29 @@ window.__ModuleLoader__.load({
 .dsh-excerpt-command-text{min-width:0;overflow-wrap:anywhere}
 .dsh-excerpt-command[data-state="error"] .dsh-excerpt-command-icon,.dsh-excerpt-command[data-state="error"] .dsh-excerpt-command-text{color:var(--dsw-alias-danger,#d33);opacity:1}
 .dsh-excerpt-command[data-state="running"] .dsh-excerpt-command-text{opacity:.7}
+.dsh-excerpt-dock{display:flex;align-items:center;gap:6px;min-width:0;max-width:min(62vw,620px);box-sizing:border-box;padding:3px 8px;border:1px solid var(--dsw-alias-border-secondary,rgba(128,128,128,.28));border-left:3px solid var(--dsw-alias-brand-primary,#2b6cff);border-radius:6px;background:var(--dsw-alias-bg-secondary,rgba(128,128,128,.08));color:var(--dsw-alias-text-secondary,inherit);font-size:12px;line-height:1.5}
+.dsh-excerpt-dock-icon{flex:none;font-size:12px;line-height:1}
+.dsh-excerpt-dock-title{flex:none;font-weight:600;color:var(--dsw-alias-text-primary,inherit);white-space:nowrap}
+.dsh-excerpt-dock-detail{min-width:0;max-width:40ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dsh-excerpt-boundary{display:flex;align-items:center;gap:10px;width:100%;box-sizing:border-box;margin:2px 0;padding:0 2px}
+.dsh-excerpt-boundary-line{flex:1 1 12px;min-width:8px;height:1px;background:var(--dsw-alias-border-secondary,rgba(128,128,128,.28))}
+.dsh-excerpt-boundary-card{display:flex;flex-direction:column;gap:2px;min-width:0;max-width:min(100%,760px);padding:7px 12px;border:1px solid var(--dsw-alias-border-secondary,rgba(128,128,128,.28));border-left:3px solid var(--dsw-alias-brand-primary,#2b6cff);border-radius:8px;background:var(--dsw-alias-bg-secondary,rgba(128,128,128,.08));color:var(--dsw-alias-text-secondary,inherit);font-size:12px;line-height:1.5}
+.dsh-excerpt-boundary-title{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:600;line-height:1.4;color:var(--dsw-alias-text-primary,inherit);white-space:nowrap}
+.dsh-excerpt-boundary-detail{min-width:0;overflow-wrap:anywhere}
+.dsh-excerpt-boundary[data-boundary-kind="limit"] .dsh-excerpt-boundary-line{height:0;border-top:1px dashed var(--dsw-alias-warning,#d98e04);background:transparent}
+.dsh-excerpt-boundary[data-boundary-kind="limit"] .dsh-excerpt-boundary-card{border-style:dashed;border-left-style:solid;border-left-width:3px;border-left-color:var(--dsw-alias-warning,#d98e04)}
 `
+
+    /**
+     * 是否是本插件写出的截断摘要文本（当前或历史前缀）。
+     * @param {unknown} text 候选摘要
+     * @returns {boolean} 命中时为 true
+     */
+    function isTruncateSummary(text) {
+      return typeof text === 'string'
+        && (text.startsWith(TRUNCATE_SUMMARY_PREFIX)
+          || LEGACY_TRUNCATE_SUMMARY_PREFIXES.some(prefix => text.startsWith(prefix)))
+    }
 
     /**
      * 判断一个 Chat 节点是否是本插件写入的截断标记（旧宿主压缩折叠行徽标兼容）。
@@ -98,9 +136,7 @@ window.__ModuleLoader__.load({
       if (node === null || typeof node !== 'object') return false
       if (node.kind !== 'compaction') return false
       const summary = node.data?.summary
-      if (typeof summary !== 'string') return false
-      return summary.startsWith(TRUNCATE_SUMMARY_PREFIX)
-        || LEGACY_TRUNCATE_SUMMARY_PREFIXES.some(prefix => summary.startsWith(prefix))
+      return isTruncateSummary(summary)
     }
 
     /**
@@ -154,6 +190,218 @@ window.__ModuleLoader__.load({
       E('span', { className: 'dsh-excerpt-command-icon', 'aria-hidden': true }, '›'),
       E('span', { className: 'dsh-excerpt-command-title' }, title),
       E('span', { className: 'dsh-excerpt-command-text' }, summary))
+    }
+
+    /**
+     * 在已经加载的 Chat 节点里找最新一次成功截断，返回它的 CommandNode.data。
+     * 返回对象直接来自快照，保证 useChat selector 在快照不变时引用稳定。
+     * @param {unknown} snapshot ChatSnapshot
+     * @returns {object | undefined} 最新成功截断的命令数据
+     */
+    function latestTruncateCommand(snapshot) {
+      const nodes = snapshot?.nodes
+      if (nodes === null || nodes === undefined || typeof nodes.values !== 'function') return undefined
+      let latest
+      for (const node of nodes.values()) {
+        if (node?.kind !== 'command' || node.data?.name !== 'excerpt') continue
+        if (!isTruncateCommandOutcome(node.data.outcome)) continue
+        if (latest === undefined || node.data.seq > latest.seq) latest = node.data
+      }
+      return latest
+    }
+
+    /**
+     * 输入框下方的常驻截断摘要。
+     *
+     * 不能只在 `conversation.chat.commandview` 里画分隔条：回合结束后的命令节点会被
+     * DSH 收进默认折叠的过程组，用户不展开就看不到里面的提示条。这里读取同一份
+     * ChatSnapshot 的最新成功截断，固定显示在 composer dock；完整提示条仍留在命令组里。
+     * @param {object} props 槽位 props（composer.dock 的 session 作用域会提供 useChat）
+     */
+    function ExcerptDockNotice(props) {
+      const useSnap = typeof props?.useChat === 'function' ? props.useChat : useNoopSelector
+      const latest = useSnap(snapshot => latestTruncateCommand(snapshot))
+      if (latest === undefined) return null
+      const outcome = latest.outcome
+      const detail = typeof outcome?.text === 'string' && outcome.text.trim() !== ''
+        ? outcome.text
+        : '更早的对话已从上下文截断。'
+      return E('div', {
+        className: 'dsh-excerpt-dock',
+        'data-dsh-truncate': 'dock',
+        role: 'status',
+        title: detail,
+      },
+      E('span', { className: 'dsh-excerpt-dock-icon', 'aria-hidden': true }, '✂'),
+      E('span', { className: 'dsh-excerpt-dock-title' }, '上下文已截断'),
+      E('span', { className: 'dsh-excerpt-dock-detail' }, detail))
+    }
+
+    /** 取消息内容里的文本块；只用于本插件写出的摘要文本识别与展示。 */
+    function blocksText(content) {
+      if (!Array.isArray(content)) return ''
+      let text = ''
+      for (const block of content) {
+        if (block?.type === 'text' && typeof block.text === 'string') text += block.text
+      }
+      return text
+    }
+
+    /** 去掉日志摘要前缀，边界卡片刻意不展示内部前缀。 */
+    function stripTruncateSummaryPrefix(text) {
+      if (text.startsWith(TRUNCATE_SUMMARY_PREFIX)) return text.slice(TRUNCATE_SUMMARY_PREFIX.length)
+      for (const prefix of LEGACY_TRUNCATE_SUMMARY_PREFIXES) {
+        if (text.startsWith(prefix)) return text.slice(prefix.length)
+      }
+      return text
+    }
+
+    /**
+     * 把单条 durable 事件归并到边界状态。
+     *
+     * 只认同两类权威来源：
+     * - `plugin:session-excerpt/floor`：宿主日志里的最新 floor 快照（无 at 表示清除）；
+     * - 本插件写的 `user/message` replace 检查点：必须带 compact-checkpoint 来源、
+     *   surfaceOp replace 的 startSeq/endSeq、以及本插件摘要前缀，不能误认宿主 /compact。
+     * @param {{floor?: object, truncation?: object}} state 当前状态
+     * @param {any} event 原始会话事件
+     * @returns {{floor?: object, truncation?: object}} 新状态（无相关事件时原样返回）
+     */
+    function reduceExcerptBoundary(state, event) {
+      if (event === null || typeof event !== 'object') return state
+      if (event.type === FLOOR_RECORD_TYPE) {
+        const data = event.data
+        if (data === null || typeof data !== 'object') return state
+        const floor = {
+          at: Number.isSafeInteger(data.at) && data.at >= 0 ? data.at : undefined,
+          keepPrompt: data.keepPrompt !== false,
+          turn: Number.isSafeInteger(data.turn) ? data.turn : undefined,
+        }
+        return { floor, truncation: state?.truncation }
+      }
+      if (event.type !== 'user/message') return state
+      const op = event.surfaceOp
+      if (op?.op !== 'replace') return state
+      if (!Number.isSafeInteger(op.startSeq) || !Number.isSafeInteger(op.endSeq)
+        || op.startSeq < 0 || op.endSeq < op.startSeq) return state
+      const source = event.data?.source
+      if (source?.kind !== 'compact-checkpoint') return state
+      const text = blocksText(event.data?.content)
+      if (!isTruncateSummary(text)) return state
+      const truncation = {
+        startSeq: op.startSeq,
+        endSeq: op.endSeq,
+        seq: Number.isSafeInteger(event.seq) ? event.seq : undefined,
+        text: stripTruncateSummaryPrefix(text),
+        compactionId: source.compactionId,
+      }
+      return { floor: state?.floor, truncation }
+    }
+
+    /**
+     * 从当前连续事件窗口全量推导边界状态（初始打开、重载或加载更早页时使用）。
+     * @param {{entries?: readonly any[]}} window 会话事件窗口
+     * @returns {{floor?: object, truncation?: object}} 边界状态
+     */
+    function deriveExcerptBoundary(window) {
+      let state = EMPTY_BOUNDARY_STATE
+      const entries = window?.entries
+      if (!Array.isArray(entries)) return state
+      for (const entry of entries) {
+        if (entry?.type !== 'event') continue
+        state = reduceExcerptBoundary(state, entry.event)
+      }
+      return state
+    }
+
+    /**
+     * 读取并缓存一个会话事件源的边界状态。
+     *
+     * 流式 token 会高频追加 transient `assistant/live-chunk`；不能在每次发布时重扫
+     * 整个窗口。append 只归并新增 entry，replace/prepend 才全量重建；无关事件保持
+     * 原状态对象引用，让 useSyncExternalStore 的 Object.is 比较能跳过渲染。
+     * @param {{getSnapshot: () => any}} source SessionBinding.eventSource
+     * @returns {{floor?: object, truncation?: object}} 稳定状态对象
+     */
+    function readExcerptBoundary(source) {
+      const window = source?.getSnapshot?.()
+      if (window === undefined || window === null) return undefined
+      const cached = boundaryStateCache.get(source)
+      if (cached !== undefined && cached.window === window) return cached.state
+      let state
+      if (cached !== undefined && window.revision === cached.window?.revision + 1
+        && window.change?.kind === 'append') {
+        state = cached.state
+        for (const entry of window.change.entries ?? []) {
+          if (entry?.type !== 'event') continue
+          state = reduceExcerptBoundary(state, entry.event)
+        }
+      } else {
+        state = deriveExcerptBoundary(window)
+      }
+      boundaryStateCache.set(source, { window, state })
+      return state
+    }
+
+    const boundaryStateCache = new WeakMap()
+    const EMPTY_BOUNDARY_STATE = Object.freeze({ floor: undefined, truncation: undefined })
+
+    /** 边界标记的左右线 + 中央卡片；限制与真实截断共用结构、用 kind 区分样式。 */
+    function ExcerptBoundaryRow(props) {
+      const kind = props.kind
+      return E('div', {
+        className: 'dsh-excerpt-boundary',
+        'data-dsh-truncate': 'boundary',
+        'data-boundary-kind': kind,
+        title: props.detail,
+      },
+      E('span', { className: 'dsh-excerpt-boundary-line', 'aria-hidden': true }),
+      E('div', { className: 'dsh-excerpt-boundary-card' },
+        E('span', { className: 'dsh-excerpt-boundary-title' }, props.title),
+        E('span', { className: 'dsh-excerpt-boundary-detail' }, props.detail)),
+      E('span', { className: 'dsh-excerpt-boundary-line', 'aria-hidden': true }))
+    }
+
+    /**
+     * 已完成回合 footer 的边界标记（方案 A）。
+     *
+     * TurnTailOwnerProps.seq 对该回合的收尾回答给出稳定 seq：
+     * - 最新截断检查点 endSeq 与它相等 → 实线「截断边界到此」；
+     * - 宿主最新 floor.at 与它相等 → 虚线「截断上限 · 保留到此回答」。
+     * 数据来自 SessionBinding.eventSource（宿主日志），不读取 localStorage 镜像，
+     * 因此按钮、手敲命令、清除、切换上限以及新增截断都能在事件到达时自动更新。
+     * @param {object} props 槽位 props（含 seq 与 inject 提供的订阅/读取函数）
+     */
+    function ExcerptBoundary(props) {
+      const subscribe = typeof props?.subscribeBoundary === 'function' ? props.subscribeBoundary : noopSubscribe
+      const read = typeof props?.readBoundary === 'function' ? props.readBoundary : noopBoundary
+      const state = React.useSyncExternalStore(subscribe, read, read)
+      if (state === undefined || state === null) return null
+      const seq = props?.seq
+      const truncatedHere = state.truncation !== undefined && typeof seq === 'number'
+        && state.truncation.endSeq === seq
+      const limitHere = state.floor !== undefined && typeof seq === 'number'
+        && state.floor.at === seq
+      if (!truncatedHere && !limitHere) return null
+      return E(React.Fragment, null,
+        truncatedHere
+          ? E(ExcerptBoundaryRow, {
+            key: 'truncated',
+            kind: 'truncated',
+            title: '✂ 截断边界到此',
+            detail: state.truncation.text.trim() !== ''
+              ? state.truncation.text
+              : '更早的内容已从上下文截断，完整历史仍保留在本地。',
+          })
+          : null,
+        limitHere
+          ? E(ExcerptBoundaryRow, {
+            key: 'limit',
+            kind: 'limit',
+            title: '⌅ 截断上限 · 保留到此回答',
+            detail: '之后的内容才会在截断时移出当前上下文。',
+          })
+          : null)
     }
 
     /**
@@ -784,6 +1032,37 @@ window.__ModuleLoader__.load({
         name: 'conversation.chat.commandview',
         key: 'excerpt',
       }, ExcerptCommandRow)), `${NS}: excerpt command marker`)
+
+      // 过程组默认折叠时，commandview 提示条不在无障碍/视觉呈现里；输入框下方
+      // 常驻摘要保证成功截断后的「上下文已截断」始终可见。
+      ctx.effect(() => slots.inject('conversation.composer.dock', () => slots.register({
+        name: 'conversation.composer.dock',
+        id: `${NS}.notice`,
+        order: 20,
+      }, ExcerptDockNotice)), `${NS}: truncation dock notice`)
+
+      // 方案 A：已完成回合 footer 里的边界标记。seq 匹配收尾回答；
+      // floor.at 与截断 endSeq 分别来自宿主事件源里的权威记录。
+      ctx.effect(() => slots.inject('conversation.chat.turnTail', () => slots.register({
+        name: 'conversation.chat.turnTail',
+        id: `${NS}.boundary`,
+        order: 50,
+        inject: (sessionId) => {
+          const sessions = resolve('sessions')
+          let source
+          try {
+            source = sessions?.binding?.(sessionId)?.eventSource
+          } catch {
+            source = undefined
+          }
+          if (source === undefined || source === null
+            || typeof source.getSnapshot !== 'function' || typeof source.subscribe !== 'function') return {}
+          return {
+            subscribeBoundary: listener => source.subscribe(listener),
+            readBoundary: () => readExcerptBoundary(source),
+          }
+        },
+      }, ExcerptBoundary)), `${NS}: turn tail boundary`)
 
       ctx.effect(() => slots.inject('conversation.chat.turnTail', () => slots.register({
         name: 'conversation.chat.turnTail',

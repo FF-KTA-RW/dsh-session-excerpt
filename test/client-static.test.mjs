@@ -198,4 +198,91 @@ const codeOnly = source.split(/\r?\n/u).filter(line => !/^\s*(\*|\/\/|\/\*)/u.te
   assert.ok(source.includes('dsh-excerpt-marker-line'), '独立提示条左右细线')
 }
 
+// ── 常驻截断摘要：过程组折叠时仍可见 ────────────────────────────────
+{
+  assert.ok(source.includes('function ExcerptDockNotice'), '必须有输入框下方的常驻截断摘要组件')
+  assert.ok(source.includes('function latestTruncateCommand'), '常驻摘要应取最新一次成功截断')
+  assert.ok(
+    source.includes("name: 'conversation.composer.dock'") && source.includes('}, ExcerptDockNotice)'),
+    '常驻摘要必须注册到输入框下方 composer.dock 槽位',
+  )
+  assert.ok(source.includes("'data-dsh-truncate': 'dock'"), '常驻摘要挂独立 dock 标记')
+  assert.ok(source.includes("role: 'status'"), '常驻摘要要有状态角色')
+  assert.ok(
+    /const latest = useSnap\(snapshot => latestTruncateCommand\(snapshot\)\)/.test(source),
+    '组件要通过 useChat selector 读取最新截断，不能缓存过期的节点',
+  )
+  assert.ok(
+    /if \(node\?\.kind !== 'command' \|\| node\.data\?\.name !== 'excerpt'\) continue/.test(source)
+      && /if \(!isTruncateCommandOutcome\(node\.data\.outcome\)\) continue/.test(source),
+    '常驻摘要只认真实成功截断，不把设上限/报错/其它命令当作截断',
+  )
+  assert.ok(
+    /if \(latest === undefined \|\| node\.data\.seq > latest\.seq\) latest = node\.data/.test(source),
+    '多次截断时取 seq 最大的最新一次',
+  )
+  assert.ok(
+    source.includes('typeof props?.useChat') && source.includes('useNoopSelector'),
+    '槽位未提供 useChat 时必须安全降级',
+  )
+  assert.ok(source.includes('.dsh-excerpt-dock') && source.includes('.dsh-excerpt-dock-detail'), '常驻摘要需要可截断的长文样式')
+}
+
+// ── 边界标记：TurnTail 槽位（方案 A） ─────────────────────────────────
+{
+  assert.ok(source.includes('function deriveExcerptBoundary'), '必须从会话事件推导权威的 floor / 截断边界状态')
+  assert.ok(source.includes('function readExcerptBoundary'), '必须按会话事件源缓存并读取边界状态')
+  assert.ok(source.includes('function ExcerptBoundary'), '必须提供 TurnTail 边界组件')
+  assert.ok(source.includes('function ExcerptBoundaryRow'), '边界展示行应独立成组件')
+  assert.ok(source.includes('React.useSyncExternalStore'), '边界组件应订阅会话事件源，而非只读 localStorage 镜像')
+  assert.ok(
+    source.includes('event.type === FLOOR_RECORD_TYPE') && source.includes("FLOOR_RECORD_TYPE = 'plugin:session-excerpt/floor'"),
+    '上限标记必须读取宿主权威的 plugin:session-excerpt/floor 记录',
+  )
+  assert.ok(
+    source.includes("source?.kind !== 'compact-checkpoint'") && source.includes("op?.op !== 'replace'")
+      && source.includes('op.endSeq < op.startSeq'),
+    '截断边界必须来自带 replace startSeq/endSeq 的 compact-checkpoint',
+  )
+  assert.ok(
+    source.includes('isTruncateSummary(text)'),
+    '只把本插件写入的截断检查点当作边界，不误认宿主 /compact 检查点',
+  )
+  assert.ok(
+    source.includes('floor.at === seq') && source.includes('truncation.endSeq === seq'),
+    '分别按截断上限 seq 与截断终点 endSeq 精确匹配所在 Turn 的 footer',
+  )
+  assert.ok(
+    source.includes('subscribeBoundary') && source.includes('readBoundary') && source.includes('eventSource'),
+    'TurnTail 注册需通过 session binding 的 eventSource 注入订阅与读取函数',
+  )
+  assert.ok(
+    source.includes("name: 'conversation.chat.turnTail'") && source.includes("id: `${NS}.boundary`")
+      && source.includes('}, ExcerptBoundary)'),
+    '边界组件必须注册到 conversation.chat.turnTail 槽位',
+  )
+  assert.ok(
+    source.includes("'data-dsh-truncate': 'boundary'") && source.includes("'data-boundary-kind': kind"),
+    '边界行挂独立 boundary 标记与 truncated/limit 两种 kind',
+  )
+  assert.ok(
+    source.includes('截断边界到此') && source.includes('截断上限 · 保留到此回答'),
+    '截断边界与上限标记必须是两种不同文案',
+  )
+  assert.ok(
+    source.includes('之后的内容才会在截断时移出当前上下文'),
+    '设上限尚未截断，文案不能声称内容已移出',
+  )
+  assert.ok(source.includes('.dsh-excerpt-boundary-line') && source.includes('.dsh-excerpt-boundary-card'), '边界条需要左右线与卡片样式')
+  assert.ok(
+    source.includes('[data-boundary-kind="limit"]') && source.includes('dashed'),
+    '上限标记需用虚线与真实截断边界区分',
+  )
+  assert.ok(
+    source.includes("'truncated'") && source.includes("'limit'"),
+    '边界组件必须覆盖截断边界和上限两种呈现',
+  )
+  assert.ok(source.includes('event.type === \'user/message\'') || source.includes("event.type !== 'user/message'"), '推导只把 user/message 检查点作为截断记录')
+}
+
 console.log('client-static.test.mjs: OK')
