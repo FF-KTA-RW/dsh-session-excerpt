@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import {
   buildTruncateText,
   findOpenTurn,
+  formatCheckpointTime,
   isCompactionLocked,
   isTruncateCheckpointEvent,
   rewriteSurfaceNode,
@@ -9,10 +10,17 @@ import {
 } from '../truncate.js'
 import { TRUNCATE_SUMMARY_PREFIX } from '../marker.js'
 
+const BASE_TIME = new Date(2026, 11, 22, 0, 4, 5, 0).getTime()
+
 /** 记录每次 append 的假 Session；seq 从 0 递增。 */
 function fakeSession({ failOn = undefined, seed = 4 } = {}) {
   // 预置若干事件，保证被截断节点的 seq 一定先于本次新写入的事件。
-  const log = Array.from({ length: seed }, (_, seq) => ({ type: 'user/message', seq, data: {} }))
+  const log = Array.from({ length: seed }, (_, seq) => ({
+    type: 'user/message',
+    seq,
+    time: BASE_TIME + seq * 1000,
+    data: {},
+  }))
   const appends = []
   const session = {
     log,
@@ -43,6 +51,46 @@ function rangeInput() {
   assert.ok(text.includes('3 条'), '说明文本应包含被截断条数')
   assert.ok(text.includes('120 tokens'), '说明文本应包含 token 估算')
   assert.ok(text.includes('session_excerpt_recall'), '说明文本应提示找回工具')
+
+  const ranged = buildTruncateText(3, 120, {
+    startSeq: 1,
+    endSeq: 3,
+    startTime: BASE_TIME + 60_000,
+    endTime: BASE_TIME + 180_000,
+  })
+  assert.equal(
+    ranged,
+    `${TRUNCATE_SUMMARY_PREFIX}更早的 3 条内容已从上下文截断以节省 token（约 120 tokens）。`
+      + '范围：seq 1–3，本地时间 2026-12-22 00:05:05 至 2026-12-22 00:07:05。'
+      + '完整记录仍保存在本地，需要时可调用 session_excerpt_recall 工具按需查回。',
+  )
+  const single = buildTruncateText(1, 2, {
+    startSeq: 7,
+    endSeq: 7,
+    startTime: BASE_TIME,
+    endTime: BASE_TIME,
+  })
+  assert.ok(single.includes('范围：seq 7，本地时间 2026-12-22 00:04:05 至 2026-12-22 00:04:05。'))
+  assert.equal(single.includes('seq 7–7'), false, '单节点不应写成无意义的重复范围')
+  const unknown = buildTruncateText(1, 2, {
+    startSeq: 8,
+    endSeq: 9,
+    startTime: undefined,
+    endTime: Number.NaN,
+  })
+  assert.ok(unknown.includes('范围：seq 8–9，本地时间 未知 至 未知。'))
+  assert.equal(unknown.includes('NaN'), false)
+  assert.equal(formatCheckpointTime(BASE_TIME), '2026-12-22 00:04:05')
+  assert.equal(formatCheckpointTime(BASE_TIME + 123), '2026-12-22 00:04:05')
+  assert.equal(formatCheckpointTime(undefined), '未知')
+  assert.equal(formatCheckpointTime(Number.NaN), '未知')
+  assert.equal(formatCheckpointTime(Number.POSITIVE_INFINITY), '未知')
+  assert.equal(formatCheckpointTime(1e20), '未知', '超出 Date 范围的有限数字也应按未知处理')
+  assert.throws(
+    () => buildTruncateText(1, 2, { startSeq: 3, endSeq: 2, startTime: BASE_TIME, endTime: BASE_TIME }),
+    /startSeq\/endSeq/,
+    '非法区间不得静默省略或写反',
+  )
 }
 
 // ── truncateSession：正常路径 ────────────────────────────────────────
@@ -68,6 +116,9 @@ function rangeInput() {
   assert.equal(summaryAppend.data.shadowedTokenCount, 120)
   assert.deepEqual(summaryAppend.data.shadowedSeqs, [1, 2, 3])
   assert.deepEqual(summaryAppend.data.shadowedRange, { start: 1, end: 3 })
+  const summaryText = summaryAppend.data.summary[0].text
+  assert.ok(summaryText.includes('范围：seq 1–3，本地时间 2026-12-22 00:04:06 至 2026-12-22 00:04:08。'),
+    `摘要应带实际区间与首尾事件时间，实际：${summaryText}`)
 
   assert.deepEqual(
     messageAppend.opts.surfaceOp,
@@ -76,6 +127,7 @@ function rangeInput() {
   )
   assert.equal(messageAppend.data.source.kind, 'compact-checkpoint', '来源标记决定客户端能否渲染')
   assert.equal(messageAppend.data.source.compactionId, startAppend.data.compactionId)
+  assert.equal(messageAppend.data.content[0].text, summaryText, '检查点正文与摘要范围文案必须一致')
 
   // sourceEventSeqs 必须完整覆盖全部被覆盖节点
   const cited = messageAppend.opts.sourceEventSeqs

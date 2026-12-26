@@ -1,6 +1,6 @@
 {
   "name": "dsh-session-excerpt",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "Truncate older conversation context from the model without deleting session history, with an on-demand recall tool.",
   "type": "module",
   "license": "MIT",

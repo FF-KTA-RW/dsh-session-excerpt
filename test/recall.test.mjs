@@ -9,6 +9,7 @@ import {
   listTruncations,
   matchesQuery,
   parseTimeBound,
+  rawMessageOf,
   renderContent,
 } from '../recall.js'
 import { TRUNCATE_SUMMARY_PREFIX } from '../marker.js'
@@ -150,6 +151,160 @@ const LIMITS = { limit: 20, maxChars: 500 }
   assert.equal(all.some(item => item.seq === 4), false)
 }
 
+// ── rawMessageOf：优先原始事件载荷，历史形状兼容 ─────────────────────
+{
+  const assistantContent = [
+    { type: 'reasoning', text: '原始思考' },
+    { type: 'text', text: '原始正文' },
+    { type: 'tool-call', id: 'call-1', name: 'read', arguments: '{"path":"a.txt"}' },
+  ]
+  const assistant = {
+    type: 'assistant/message',
+    seq: 10,
+    time: NOW,
+    surfaceOp: 'append',
+    data: { message: { role: 'assistant', content: assistantContent } },
+  }
+  const userContent = [{ type: 'text', text: '原始用户消息' }]
+  const user = {
+    type: 'user/message',
+    seq: 11,
+    time: NOW,
+    surfaceOp: 'append',
+    data: { role: 'user', content: userContent },
+  }
+  assert.deepEqual(rawMessageOf(assistant), { role: 'assistant', content: assistantContent })
+  assert.deepEqual(rawMessageOf(user), { role: 'user', content: userContent })
+
+  // 两种原文都在时优先 data.message，不能被顶层 data 的诱饵字段带偏
+  const nested = {
+    type: 'assistant/message',
+    data: {
+      role: 'assistant',
+      content: [{ type: 'text', text: '顶层诱饵' }],
+      message: { role: 'assistant', content: [{ type: 'text', text: '嵌套原文' }] },
+    },
+  }
+  assert.equal(rawMessageOf(nested).content[0].text, '嵌套原文')
+
+  // 旧 user/message 夹具兼容：真实消息嵌在 data.message 中
+  const wrappedUser = {
+    type: 'user/message',
+    data: { message: { role: 'user', content: [{ type: 'text', text: '旧包裹用户消息' }] } },
+  }
+  assert.equal(rawMessageOf(wrappedUser).content[0].text, '旧包裹用户消息')
+
+  // data.message 形状不合法时可退回顶层 data；都不合法则返回 null 交给 derive 回退
+  const malformedNested = {
+    type: 'assistant/message',
+    data: { message: { content: 'not-an-array' }, role: 'assistant', content: [{ type: 'text', text: '顶层可用' }] },
+  }
+  assert.equal(rawMessageOf(malformedNested).content[0].text, '顶层可用')
+  assert.equal(rawMessageOf({ type: 'user/message', data: { text: '旧夹具没有 content 数组' } }), null)
+  assert.equal(rawMessageOf({ type: 'user/message', data: { message: { content: 'bad' }, content: 'bad' } }), null)
+  assert.equal(rawMessageOf({ type: 'user/message', data: null }), null)
+  assert.equal(rawMessageOf(undefined), null)
+}
+
+// ── collectCandidates：查回读原文，不受模型可见投影影响 ───────────────
+{
+  const rawEvents = [
+    {
+      type: 'assistant/message',
+      seq: 0,
+      time: NOW,
+      surfaceOp: 'append',
+      data: {
+        message: {
+          role: 'assistant',
+          content: [
+            { type: 'reasoning', text: '原始思考' },
+            { type: 'text', text: '原始正文' },
+            { type: 'tool-call', id: 'call-1', name: 'read', arguments: '{"path":"a.txt"}' },
+          ],
+        },
+      },
+    },
+    {
+      type: 'user/message',
+      seq: 1,
+      time: NOW,
+      surfaceOp: 'append',
+      data: { role: 'user', content: [{ type: 'text', text: '原始用户消息' }] },
+    },
+    {
+      type: 'tool/result',
+      seq: 2,
+      time: NOW,
+      surfaceOp: 'append',
+      data: { message: { role: 'tool', content: [{ type: 'text', text: '原始工具结果' }] } },
+    },
+    {
+      type: 'system/message',
+      seq: 3,
+      time: NOW,
+      surfaceOp: 'append',
+      data: { message: { role: 'system', content: [{ type: 'text', text: '原始系统原文' }] } },
+    },
+    {
+      type: 'developer/message',
+      seq: 4,
+      time: NOW,
+      surfaceOp: 'append',
+      data: { message: { role: 'developer', content: [{ type: 'text', text: '原始开发要求' }] } },
+    },
+    {
+      type: 'user/message',
+      seq: 5,
+      time: NOW,
+      surfaceOp: 'append',
+      data: { message: { role: 'user', content: [{ type: 'text', text: '旧包裹原始用户消息' }] } },
+    },
+  ]
+  let deriveCalls = 0
+  const projectedDerive = () => {
+    deriveCalls += 1
+    return { role: 'assistant', content: [{ type: 'text', text: '投影后的占位提示，不是原文' }] }
+  }
+  const all = collectCandidates(rawEvents, new Set(), 'all', projectedDerive, 1000)
+  assert.equal(deriveCalls, 0, '原始载荷都有 content 数组时不得读取派生消息')
+  assert.deepEqual(all.map(item => item.seq), [0, 1, 2, 3, 4, 5])
+  assert.equal(all[0].role, 'assistant')
+  assert.ok(all[0].text.includes('[思考] 原始思考'), `应查回原始思考，实际：${all[0].text}`)
+  assert.ok(all[0].text.includes('原始正文'))
+  assert.ok(all[0].text.includes('[调用 read {"path":"a.txt"}]'), `当前 arguments 字段必须渲染，实际：${all[0].text}`)
+  assert.equal(all[1].text, '原始用户消息')
+  assert.equal(all[2].text, '原始工具结果')
+  assert.equal(all[3].text, '原始系统原文')
+  assert.equal(all[4].text, '原始开发要求')
+  assert.equal(all[5].text, '旧包裹原始用户消息')
+  assert.equal(all.some(item => item.text.includes('投影后的占位提示')), false, '不得读成被投影改过的副本')
+
+  // 同一原始数据经完整 buildRecallResponse 路径仍可搜索；派生占位词搜不到
+  const args = { events: rawEvents, surfaceSeqs: new Set(), truncations: [], deriveMessage: projectedDerive }
+  const byRaw = buildRecallResponse({ ...args, args: { query: '原始思考', scope: 'all' }, limits: LIMITS, now: NOW })
+  assert.equal(byRaw.mode, 'search')
+  assert.equal(byRaw.matched, 1)
+  assert.ok(byRaw.text.includes('原始思考'))
+  const byProjection = buildRecallResponse({ ...args, args: { query: '投影后的占位提示', scope: 'all' }, limits: LIMITS, now: NOW })
+  assert.equal(byProjection.matched, 0, '搜索不得命中模型可见投影副本')
+}
+
+// ── rawMessageOf 缺失/畸形时回退 deriveEventMessage ───────────────────
+{
+  const events = [
+    { type: 'user/message', seq: 20, time: NOW, surfaceOp: 'append', data: { text: '旧夹具没有标准 content' } },
+    { type: 'assistant/message', seq: 21, time: NOW, surfaceOp: 'append', data: { message: { content: '畸形' }, content: '也畸形' } },
+  ]
+  const fallbackCalls = []
+  const derived = collectCandidates(events, new Set(), 'all', (event) => {
+    fallbackCalls.push(event.seq)
+    return { role: event.type === 'user/message' ? 'user' : 'assistant', content: [{ type: 'text', text: `派生正文 ${event.seq}` }] }
+  }, 500)
+  assert.deepEqual(fallbackCalls, [20, 21], '只有拿不到合法原始消息时才回退派生副本')
+  assert.deepEqual(derived.map(item => item.text), ['派生正文 20', '派生正文 21'])
+}
+
 // ── buildRecallResponse：状态清单 ────────────────────────────────────
 {
   const f = fixture()
@@ -280,6 +435,15 @@ const LIMITS = { limit: 20, maxChars: 500 }
   ])
   assert.ok(mixed.includes('[调用 read {}]'))
   assert.ok(mixed.includes('[图片]'))
+  // 当前 DSH 的 ToolCallBlock 用 arguments 保存原始 JSON 字符串；历史夹具的 argsRaw 仍要兼容。
+  assert.equal(
+    renderContent([{ type: 'tool-call', name: 'read', arguments: '{"path":"README.md"}' }]),
+    '[调用 read {"path":"README.md"}]',
+  )
+  assert.equal(
+    renderContent([{ type: 'tool-call', name: 'legacy', argsRaw: '{"old":true}' }]),
+    '[调用 legacy {"old":true}]',
+  )
   assert.equal(boundText('abc', 10), 'abc')
   assert.ok(boundText('a'.repeat(50), 10).includes('原长 50 字符'))
 }

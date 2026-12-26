@@ -10,8 +10,8 @@ Excerpting always keeps the system prompt and, by default, also keeps the user i
 
 - **History is never deleted**: truncation only changes what the model sees. The local session content stays unchanged and can be fully replayed.
 - **Two kinds of entry points**: the `/excerpt` and `/carry` slash commands, or the "Set floor", "Truncate" and "Carry" buttons under each completed answer.
-- **Truncation notice**: every successful truncation leaves a visible "✂ 上下文已截断" notice in the chat stating how many items and roughly how many tokens were cut and whether the latest instructions were kept; a summary of the latest truncation also stays in the status dock below the composer and is not hidden when a chat process group is collapsed. Truncations and floors that end on a completed answer also get boundary markers below that answer (see "On-screen notices"). When truncation is triggered from the Truncate button, a toast also reports the result at the top.
-- **Recall on demand**: the `session_excerpt_recall` tool offers a status listing, keyword search, time ranges and neighbour expansion.
+- **Truncation notice**: every successful truncation leaves a visible "✂ 上下文已截断" notice in the chat stating how many items were cut, the covered seq and local time ranges, roughly how many tokens were cut, and whether the latest instructions were kept; a summary of the latest truncation also stays in the status dock below the composer and is not hidden when a chat process group is collapsed. Truncations and floors that end on a completed answer also get boundary markers below that answer (see "On-screen notices"). When truncation is triggered from the Truncate button, a toast also reports the result at the top.
+- **Recall on demand**: the `session_excerpt_recall` tool offers a status listing, keyword search, time ranges and neighbour expansion. It reads the raw log payload first, unaffected by projections over the model-visible copy.
 - **Stays off the boundaries**: endpoints automatically skip the system prompt and fall back to cuts that never split a tool call.
 - **Carry**: `/carry` or the "Carry" button（延续重组）under each finished answer copies the currently retained context into a new session and opens it — the reverse of a branch (it keeps the lower half), leaving the original session untouched. Each answer's button uses that answer as its cutoff, copying only up to and including it; `/carry` with no arguments copies the whole currently retained context, and `/carry --to <seq>` names a cutoff node explicitly.
 
@@ -101,6 +101,8 @@ Malformed values (`2026-13`, `2026-02-31`) are rejected rather than silently rol
 
 **Scope**: defaults to `scope: "truncated"`, only content already removed from the context. `scope: "all"` also searches messages still in the context.
 
+**Recall returns the original log text**: it reads the raw event payload first — `data.message` for assistant, system, developer and tool-result events, or `data` for user messages — rather than the model-visible copy that a projection may have rewritten. Even if another projection hides or replaces reasoning, images or text with a notice, the original content is still returned while the source event remains in the log: earlier reasoning appears as `[思考] ...`, and tool calls keep their original arguments (both the current `arguments` field and the legacy `argsRaw` are supported). Only legacy logs without a standard raw message shape fall back to the host-derived message.
+
 **Locating results**: every hit carries a `#seq`. Pass it back as `cursor` to read the `before` / `after` neighbours.
 
 **Other arguments**: `offset` for paging, `limit` for the page size (defaults to the plugin config, must be greater than 0). `before` and `after` are capped at 100.
@@ -119,7 +121,7 @@ Nothing is read unless asked; you pay only for the window you request. The tool 
 
 ## On-screen notices
 
-**Truncation notice**: every successful truncation leaves a standalone "✂ 上下文已截断" notice in the chat history, stating how many items and roughly how many tokens were cut, whether the latest instructions were kept, and noting that the full history is retained locally; earlier successful truncations get the same treatment. The command-result notice sits where the truncation command occurred (at the latest end of the conversation, inside the collapsible process group), not as a divider inserted between older messages. When truncation is triggered from the "✂ Truncate" button, a short toast at the top repeats the result for about 8 seconds; a `/excerpt` command typed by hand does not raise that toast.
+**Truncation notice**: every successful truncation leaves a standalone "✂ 上下文已截断" notice in the chat history, stating how many items were cut, the covered seq range and local time range (to the second), roughly how many tokens were cut, whether the latest instructions were kept, and noting that the full history is retained locally; earlier successful truncations get the same treatment. The new range fields are written only into new checkpoints; old checkpoints in existing sessions stay unchanged. The command-result notice sits where the truncation command occurred (at the latest end of the conversation, inside the collapsible process group), not as a divider inserted between older messages. When truncation is triggered from the "✂ Truncate" button, a short toast at the top repeats the result for about 8 seconds; a `/excerpt` command typed by hand does not raise that toast.
 
 DSH 0.3.0-rc.4 collects command nodes that follow a completed turn into a collapsible process group, so the full notice inside that group is hidden while the group is collapsed. A summary of the latest successful truncation therefore also stays in the status dock below the composer: it shows "✂ 上下文已截断" with the result (ellipsized when long, with the full text on hover) and remains visible after a refresh or restart. Expand the group to see the full notice where the command occurred.
 
@@ -147,7 +149,7 @@ Published on npm, so install it directly:
 dsh plugin --profile <profile> add dsh-session-excerpt
 ```
 
-> For the first 24 hours after a release, pnpm skips a version that is too new and resolves nothing. Name the version instead: `dsh plugin --profile <profile> add dsh-session-excerpt@0.3.2`.
+> For the first 24 hours after a release, pnpm skips a version that is too new and resolves nothing. Name the version instead: `dsh plugin --profile <profile> add dsh-session-excerpt@0.3.3`.
 
 Then enable the row on the Plugins page and restart DeepSeek Harness — the client half is a browser module, so refresh the page once too.
 

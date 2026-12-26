@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { apply, Config, inject, name, resolveDescriptionLanguage } from '../index.js'
 import { TRUNCATE_SUMMARY_PREFIX } from '../marker.js'
+import { formatCheckpointTime } from '../truncate.js'
 
 const ZH_DESCRIPTION = '在不删除会话历史记录的情况下，截断较旧的对话上下文'
 const EN_DESCRIPTION = 'Truncate older conversation context without deleting session history'
@@ -250,6 +251,14 @@ function seededSession() {
   const { ctx: ctx2, commands } = fakeCtx()
   apply(ctx2, {})
   await commands[0].handler({ agent: { session }, rawInput: '', commandId: 'cmd-1' })
+  const summaryEvent = session.log.find(event => event.type === 'compaction/summary')
+  const checkpointEvent = session.log.find(event => event.type === 'user/message' && event.surfaceOp?.op === 'replace')
+  const range = summaryEvent.data.shadowedRange
+  const rangeText = range.start === range.end ? `seq ${range.start}` : `seq ${range.start}–${range.end}`
+  const expectedScope = `范围：${rangeText}，本地时间 ${formatCheckpointTime(session.eventAt(range.start).time)}`
+    + ` 至 ${formatCheckpointTime(session.eventAt(range.end).time)}。`
+  assert.ok(summaryEvent.data.summary[0].text.includes(expectedScope), `宿主摘要应带范围：${summaryEvent.data.summary[0].text}`)
+  assert.equal(checkpointEvent.data.content[0].text, summaryEvent.data.summary[0].text, '检查点正文与摘要范围一致')
 
   // 3. 状态清单报告次数与时间
   const status = String(await tools[0].execute({}, { agent: { session } }))

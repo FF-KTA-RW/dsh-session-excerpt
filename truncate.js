@@ -20,13 +20,41 @@ import { TRUNCATE_SUMMARY_PREFIX, isTruncateSummary } from './marker.js'
 const PROVIDER_LABEL = 'session-excerpt'
 
 /**
+ * 把事件毫秒时间格式化为写入检查点的本地 `YYYY-MM-DD HH:mm:ss`。
+ * 缺失或非法时间返回 `未知`，不让文本带上 `NaN`/`Invalid Date`。
+ * @param {unknown} ms 毫秒时间戳
+ * @returns {string} 本地时间或 `未知`
+ */
+export function formatCheckpointTime(ms) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms)) return '未知'
+  const date = new Date(ms)
+  if (!Number.isFinite(date.getTime())) return '未知'
+  const pad = value => String(value).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} `
+    + `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+}
+
+/**
  * 构造写进 summary 的说明文本（同时作为替换检查点消息的正文）。
  * @param {number} count 被截断的节点数
  * @param {number} tokens 被截断内容的估算 token 数
+ * @param {{ startSeq: number, endSeq: number, startTime?: unknown, endTime?: unknown }} [coverage]
+ *   本次 replace 覆盖的首尾 surface seq 及它们的事件时间；省略时保持旧文案
  * @returns {string} 说明文本
  */
-export function buildTruncateText(count, tokens) {
+export function buildTruncateText(count, tokens, coverage) {
+  let scope = ''
+  if (coverage !== undefined && coverage !== null) {
+    const { startSeq, endSeq } = coverage
+    if (!Number.isSafeInteger(startSeq) || startSeq < 0
+      || !Number.isSafeInteger(endSeq) || endSeq < startSeq) {
+      throw new Error('buildTruncateText: coverage 需要合法的 startSeq/endSeq')
+    }
+    const seqRange = startSeq === endSeq ? `seq ${startSeq}` : `seq ${startSeq}–${endSeq}`
+    scope = `范围：${seqRange}，本地时间 ${formatCheckpointTime(coverage.startTime)} 至 ${formatCheckpointTime(coverage.endTime)}。`
+  }
   return `${TRUNCATE_SUMMARY_PREFIX}更早的 ${count} 条内容已从上下文截断以节省 token（约 ${tokens} tokens）。`
+    + scope
     + '完整记录仍保存在本地，需要时可调用 session_excerpt_recall 工具按需查回。'
 }
 
@@ -47,7 +75,14 @@ export function buildTruncateText(count, tokens) {
 export function truncateSession(input) {
   const { session, range, shadowedTokenCount, sourceCommandId, trailingInstruction } = input
   const compactionId = randomUUID()
-  const text = buildTruncateText(range.shadowedSeqs.length, shadowedTokenCount)
+  const rangeStartEvent = typeof session.eventAt === 'function' ? session.eventAt(range.start) : undefined
+  const rangeEndEvent = typeof session.eventAt === 'function' ? session.eventAt(range.end) : undefined
+  const text = buildTruncateText(range.shadowedSeqs.length, shadowedTokenCount, {
+    startSeq: range.start,
+    endSeq: range.end,
+    startTime: rangeStartEvent?.time,
+    endTime: rangeEndEvent?.time,
+  })
   const lifecycle = {
     compactionId,
     ...sourceCommandId === undefined ? {} : { sourceCommandId },

@@ -100,7 +100,11 @@ export function renderContent(content, maxChars = DEFAULT_MESSAGE_CHARS) {
     if (block.type === 'text' && typeof block.text === 'string') {
       parts.push(block.text)
     } else if (block.type === 'tool-call') {
-      parts.push(`[调用 ${String(block.name)} ${typeof block.argsRaw === 'string' ? block.argsRaw : ''}]`)
+      // 当前 DSH 的 ToolCallBlock 用 arguments 保存原始 JSON 字符串；argsRaw 是旧版/历史夹具字段。
+      const rawArguments = typeof block.arguments === 'string'
+        ? block.arguments
+        : (typeof block.argsRaw === 'string' ? block.argsRaw : '')
+      parts.push(`[调用 ${String(block.name)} ${rawArguments}]`)
     } else if (block.type === 'image') {
       parts.push('[图片]')
     } else if (block.type === 'reasoning' && typeof block.text === 'string' && block.text.trim() !== '') {
@@ -122,6 +126,32 @@ export function renderContent(content, maxChars = DEFAULT_MESSAGE_CHARS) {
 export function boundText(text, maxChars) {
   if (text.length <= maxChars) return text
   return `${text.slice(0, maxChars)}…（已截断，原长 ${text.length} 字符）`
+}
+
+/**
+ * 从原始事件载荷取消息原文，不读取可能已被投影修改的派生副本。
+ *
+ * 当前 DSH 的消息载荷：
+ * - system/message、developer/message、assistant/message、tool/result：`data.message`
+ * - user/message：`data` 本身；旧会话/测试夹具也可能把消息放在 `data.message`
+ *
+ * 两个位置都探测，优先 `data.message`；只有带 `content` 数组的消息对象才算命中。
+ * 没有合法原始消息（旧夹具、畸形载荷）时返回 null，由调用方回退 deriveEventMessage。
+ * @param {any} event 会话事件
+ * @returns {{ role: string | undefined, content: any[] } | null} 原始消息视图
+ */
+export function rawMessageOf(event) {
+  const data = event?.data
+  if (data === null || typeof data !== 'object' || Array.isArray(data)) return null
+  for (const candidate of [data.message, data]) {
+    if (candidate === null || typeof candidate !== 'object' || Array.isArray(candidate)) continue
+    if (!Array.isArray(candidate.content)) continue
+    return {
+      role: typeof candidate.role === 'string' ? candidate.role : undefined,
+      content: candidate.content,
+    }
+  }
+  return null
 }
 
 /**
@@ -271,11 +301,15 @@ export function collectCandidates(events, surfaceSeqs, scope, deriveMessage, max
     if (event.surfaceOp !== 'append') continue
     const inContext = surfaceSeqs.has(event.seq)
     if (scope === 'truncated' && inContext) continue
-    let message = null
-    try {
-      message = deriveMessage(event)
-    } catch {
-      message = null
+    // 原文优先：投影只能改模型可见副本，不能改原始事件里的 data.message/data。
+    // 只有旧夹具或畸形原始载荷没有标准消息形状时，才退回调用方提供的派生消息。
+    let message = rawMessageOf(event)
+    if (message === null) {
+      try {
+        message = deriveMessage(event)
+      } catch {
+        message = null
+      }
     }
     if (message === null || message === undefined) continue
     const text = renderContent(message.content, limitChars)
